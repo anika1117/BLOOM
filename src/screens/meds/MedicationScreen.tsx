@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import { useNav } from '@/context/NavContext';
 import { useToast } from '@/components/ui/Toast';
@@ -8,9 +8,9 @@ import type { Medication, MedicationCheck } from '@/lib/types';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Sheet } from '@/components/ui/Sheet';
-import { EmptyState } from '@/components/ui/Feedback';
+import { EmptyState, ErrorState } from '@/components/ui/Feedback';
 import { ProgressRing } from '@/components/ui/ProgressRing';
-import { ArrowLeft, Plus, Pill, Trash2, Edit3, Check, Clock, TrendingUp, History, Bell } from 'lucide-react';
+import { ArrowLeft, Plus, Pill, Trash2, Edit3, Check, Clock, TrendingUp, Bell } from 'lucide-react';
 import { todayISO, shortDate, isoDate, addDays } from '@/lib/utils';
 import { cn } from '@/lib/cn';
 
@@ -25,26 +25,36 @@ export function MedicationScreen() {
   const [checks, setChecks] = useState<MedicationCheck[]>([]);
   const [allChecks, setAllChecks] = useState<MedicationCheck[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
   const [sheet, setSheet] = useState<null | { mode: 'add' | 'edit'; med?: Medication }>(null);
   const [activeTab, setActiveTab] = useState<'today' | 'adherence' | 'history'>('today');
 
-  useEffect(() => {
+  const load = useCallback(async () => {
     if (!user) return;
-    (async () => {
-      setLoading(true);
+    setLoading(true);
+    setLoadError(false);
+    try {
       const [m, c] = await Promise.all([fetchMedications(user.id), fetchMedChecks(user.id)]);
-      setMeds(m); setChecks(c);
       // Fetch last 30 days of checks for adherence
-      const { data: histData } = await supabase
+      const { data: histData, error } = await supabase
         .from('medication_checks')
         .select('*')
         .eq('user_id', user.id)
         .order('check_date', { ascending: false })
         .limit(200);
+      if (error) throw error;
+      setMeds(m);
+      setChecks(c);
       setAllChecks((histData ?? []) as MedicationCheck[]);
+    } catch (e) {
+      console.error('medication load error', e);
+      setLoadError(true);
+    } finally {
       setLoading(false);
-    })();
+    }
   }, [user]);
+
+  useEffect(() => { void load(); }, [load]);
 
   const today = todayISO();
   const active = meds.filter((m) => m.active);
@@ -90,16 +100,25 @@ export function MedicationScreen() {
 
   async function toggle(medId: string, taken: boolean) {
     if (!user) return;
-    await toggleMedCheck(user.id, medId, today, taken);
-    setChecks(await fetchMedChecks(user.id));
-    const { data: histData } = await supabase
-      .from('medication_checks')
-      .select('*')
-      .eq('user_id', user.id)
-      .order('check_date', { ascending: false })
-      .limit(200);
-    setAllChecks((histData ?? []) as MedicationCheck[]);
-    if (taken) toast('Marked as taken — gently done 🌸', 'success');
+    try {
+      await toggleMedCheck(user.id, medId, today, taken);
+      const [updatedChecks, historyResult] = await Promise.all([
+        fetchMedChecks(user.id),
+        supabase
+          .from('medication_checks')
+          .select('*')
+          .eq('user_id', user.id)
+          .order('check_date', { ascending: false })
+          .limit(200),
+      ]);
+      if (historyResult.error) throw historyResult.error;
+      setChecks(updatedChecks);
+      setAllChecks((historyResult.data ?? []) as MedicationCheck[]);
+      if (taken) toast('Marked as taken — gently done 🌸', 'success');
+    } catch (e) {
+      console.error('medication check refresh error', e);
+      toast('Could not update medication history — please try again', 'error');
+    }
   }
 
   async function save(data: Partial<Medication>, id?: string) {
@@ -126,6 +145,17 @@ export function MedicationScreen() {
   }
 
   if (loading) return <div className="px-5 py-6 space-y-4"><div className="skeleton h-32 rounded-3xl" /></div>;
+  if (loadError) {
+    return (
+      <div className="px-5 pt-6 pb-28 max-w-2xl mx-auto">
+        <div className="flex items-center gap-3 mb-5">
+          <button onClick={back} aria-label="Back" className="tap-target rounded-full p-2 hover:bg-[rgb(var(--bg-soft))] transition"><ArrowLeft size={22} /></button>
+          <h1 className="font-display text-2xl font-semibold tracking-tight">Medication</h1>
+        </div>
+        <ErrorState onRetry={() => void load()} message="We couldn't load your medications or dose history. Check your connection and try again." />
+      </div>
+    );
+  }
 
   return (
     <div className="px-5 pt-6 pb-28 max-w-2xl mx-auto">

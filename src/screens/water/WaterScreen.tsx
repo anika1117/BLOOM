@@ -1,16 +1,16 @@
-import { useEffect, useMemo, useState, useRef } from 'react';
+import { useEffect, useMemo, useState, useRef, useCallback } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import { useNav } from '@/context/NavContext';
 import { useToast } from '@/components/ui/Toast';
 import { fetchDailyLog, upsertDailyLog, fetchRecentLogs, fetchLogsRange } from '@/lib/api';
-import type { DailyLog, Profile } from '@/lib/types';
+import type { DailyLog } from '@/lib/types';
 import { HYDRATION_CARDS } from '@/lib/moduleData';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Sheet } from '@/components/ui/Sheet';
-import { EmptyState } from '@/components/ui/Feedback';
+import { ErrorState } from '@/components/ui/Feedback';
 import { ArrowLeft, Plus, Droplets, Sparkles, TrendingUp, Flame, Info } from 'lucide-react';
-import { todayISO, isoDate, addDays, dayLabel, dailyPick } from '@/lib/utils';
+import { todayISO, isoDate, addDays, dayLabel, dailyPick, consecutiveDayStreak } from '@/lib/utils';
 import { TARGETS } from '@/lib/constants';
 
 const GLASS_ML = 250;
@@ -23,6 +23,7 @@ export function WaterScreen() {
   const [recent, setRecent] = useState<DailyLog[]>([]);
   const [monthLogs, setMonthLogs] = useState<DailyLog[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
   const [sparkles, setSparkles] = useState<{ id: number; x: number; y: number }[]>([]);
   const [customSheet, setCustomSheet] = useState(false);
   const [customMl, setCustomMl] = useState('');
@@ -32,36 +33,44 @@ export function WaterScreen() {
   const goalMl = profile?.hydration_goal_ml ?? TARGETS.hydration_ml;
   const unit = profile?.hydration_unit ?? 'glasses';
 
-  useEffect(() => {
+  const load = useCallback(async () => {
     if (!user) return;
-    (async () => {
-      setLoading(true);
-      const [l, r] = await Promise.all([fetchDailyLog(user.id), fetchRecentLogs(user.id, 7)]);
-      setLog(l); setRecent(r);
+    setLoading(true);
+    setLoadError(false);
+    try {
       const monthEnd = new Date();
       const monthStart = addDays(monthEnd, -29);
-      setMonthLogs(await fetchLogsRange(user.id, isoDate(monthStart), isoDate(monthEnd)));
+      const [l, r, ml] = await Promise.all([
+        fetchDailyLog(user.id),
+        fetchRecentLogs(user.id, 7),
+        fetchLogsRange(user.id, isoDate(monthStart), isoDate(monthEnd)),
+      ]);
+      setLog(l);
+      setRecent(r);
+      setMonthLogs(ml);
+    } catch (e) {
+      console.error('water load error', e);
+      setLoadError(true);
+    } finally {
       setLoading(false);
-    })();
+    }
   }, [user]);
 
+  useEffect(() => {
+    load();
+  }, [load]);
+
   const currentMl = log?.hydration_ml ?? 0;
-  const currentGlasses = log?.hydration_glasses ?? 0;
   const fillPct = Math.min(100, (currentMl / goalMl) * 100);
   const remainingMl = Math.max(0, goalMl - currentMl);
   const goalReached = currentMl >= goalMl;
 
   const todayCard = useMemo(() => dailyPick(HYDRATION_CARDS, 'hydration'), []);
 
-  // Streak: consecutive days hitting hydration goal
+  // Streak: consecutive local calendar days hitting hydration goal
   const streak = useMemo(() => {
-    let s = goalReached ? 1 : 0;
-    for (let i = 1; i < recent.length; i++) {
-      const hit = (recent[i].hydration_ml ?? 0) >= goalMl;
-      if (hit) s++; else break;
-    }
-    return s;
-  }, [recent, goalMl, goalReached]);
+    return consecutiveDayStreak(recent, (l) => (l.hydration_ml ?? 0) >= goalMl, { allowTodayPending: true });
+  }, [recent, goalMl]);
 
   // Trends
   const weekAvg = recent.length ? Math.round(recent.reduce((a, l) => a + (l.hydration_ml ?? 0), 0) / recent.length) : 0;
@@ -118,6 +127,17 @@ export function WaterScreen() {
 
   if (loading) {
     return <div className="px-5 py-6 space-y-4"><div className="skeleton h-96 rounded-3xl" /></div>;
+  }
+  if (loadError) {
+    return (
+      <div className="px-5 pt-6 pb-28 max-w-2xl mx-auto">
+        <div className="flex items-center gap-3 mb-5">
+          <button onClick={back} aria-label="Back" className="tap-target rounded-full p-2 hover:bg-[rgb(var(--bg-soft))] transition"><ArrowLeft size={22} /></button>
+          <h1 className="font-display text-2xl font-semibold tracking-tight">Hydration</h1>
+        </div>
+        <ErrorState onRetry={load} />
+      </div>
+    );
   }
 
   return (

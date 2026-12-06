@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import { Flame } from 'lucide-react';
 import { ProgressRing } from '@/components/ui/ProgressRing';
-import { computeHealthScore, scoreLabel } from '@/lib/utils';
+import { computeHealthScore, scoreLabel, totalActivityMinutes } from '@/lib/utils';
 import { TARGETS } from '@/lib/constants';
 import type { DailyLog } from '@/lib/types';
 
@@ -33,7 +33,7 @@ export function HealthScoreCard({ log, streak }: { log: DailyLog | null; streak:
         </ProgressRing>
         <div className="flex-1 space-y-2">
           <MiniMetric label="Hydration" value={log?.hydration_glasses ?? 0} target={TARGETS.hydration_glasses} color="#4fc397" />
-          <MiniMetric label="Movement" value={log?.activity_minutes ?? 0} target={30} color="#ff7335" />
+          <MiniMetric label="Movement" value={totalActivityMinutes(log)} target={30} color="#ff7335" />
           <MiniMetric label="Sleep" value={log?.sleep_hours ?? 0} target={8} color="#603fbd" />
         </div>
       </div>

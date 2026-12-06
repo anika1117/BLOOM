@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, useCallback } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import { useNav } from '@/context/NavContext';
 import { useToast } from '@/components/ui/Toast';
 import {
   fetchWeightHistory, logWeight, updateProfile,
-  fetchDailyLog, upsertDailyLog, fetchRecentLogs, fetchLogsRange,
+  fetchDailyLog, upsertDailyLog,
   fetchCalorieEntries, addCalorieEntry, deleteCalorieEntry,
 } from '@/lib/api';
 import type { WeightEntry, DailyLog, CalorieEntry } from '@/lib/types';
@@ -12,15 +12,15 @@ import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Sheet } from '@/components/ui/Sheet';
 import { Segmented } from '@/components/ui/Controls';
-import { EmptyState } from '@/components/ui/Feedback';
+import { EmptyState, ErrorState } from '@/components/ui/Feedback';
 import { ProgressRing } from '@/components/ui/ProgressRing';
 import {
   ArrowLeft, Plus, TrendingUp, TrendingDown, Minus, Scale, Target,
   History, Sparkles, HeartPulse, Flame, Utensils, Trash2, Calendar,
-  CheckCircle2, Info, Zap, Activity,
+  Info, Zap, Activity,
 } from 'lucide-react';
 import {
-  todayISO, shortDate, isoDate, addDays, daysBetween,
+  todayISO, shortDate, daysBetween,
   fibreGoalFor, proteinGoalFor, movementGoalFor, calculateBMI, bmiCategory,
   calorieTargetFor, burnTargetFor, deficitTargetFor, currentDeficit,
   energyRecommendationFor, dailyPick,
@@ -48,9 +48,9 @@ export function WeightScreen() {
   const [history, setHistory] = useState<WeightEntry[]>([]);
   const [todayLog, setTodayLog] = useState<DailyLog | null>(null);
   const [calorieEntries, setCalorieEntries] = useState<CalorieEntry[]>([]);
-  const [recentLogs, setRecentLogs] = useState<DailyLog[]>([]);
-  const [monthLogs, setMonthLogs] = useState<DailyLog[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
+  const [savingWeight, setSavingWeight] = useState(false);
   const [logSheet, setLogSheet] = useState(false);
   const [calorieSheet, setCalorieSheet] = useState(false);
   const [newWeight, setNewWeight] = useState('');
@@ -59,25 +59,30 @@ export function WeightScreen() {
   const [customLabel, setCustomLabel] = useState('');
   const [customCalories, setCustomCalories] = useState('');
 
-  useEffect(() => {
+  const load = useCallback(async () => {
     if (!user) return;
-    (async () => {
-      setLoading(true);
-      const [wh, dl, ce, recent, ml] = await Promise.all([
+    setLoading(true);
+    setLoadError(false);
+    try {
+      const [wh, dl, ce] = await Promise.all([
         fetchWeightHistory(user.id),
         fetchDailyLog(user.id),
         fetchCalorieEntries(user.id),
-        fetchRecentLogs(user.id, 7),
-        fetchLogsRange(user.id, isoDate(addDays(new Date(), -29)), todayISO()),
       ]);
       setHistory(wh);
       setTodayLog(dl);
       setCalorieEntries(ce);
-      setRecentLogs(recent);
-      setMonthLogs(ml);
+    } catch (e) {
+      console.error('weight load error', e);
+      setLoadError(true);
+    } finally {
       setLoading(false);
-    })();
+    }
   }, [user]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
 
   const currentWeight = history[0]?.weight_kg ?? profile?.weight_kg ?? null;
   const startingWeight = profile?.starting_weight_kg ?? profile?.weight_kg ?? null;
@@ -137,15 +142,17 @@ export function WeightScreen() {
   }, [history]);
 
   async function saveWeight() {
-    if (!user || !newWeight) return;
+    if (!user || !newWeight || savingWeight) return;
     const w = Number(newWeight);
     if (w <= 0 || w > 300) return;
+    setSavingWeight(true);
+    try {
     await logWeight(user.id, w, weightDate, weightNotes || undefined);
     setHistory(await fetchWeightHistory(user.id));
     const updates: Record<string, unknown> = {
       weight_kg: w,
       protein_goal_g: proteinGoalFor(w),
-      fibre_goal_g: fibreGoalFor(w),
+      // fibre_goal_g removed (not a column on profiles)
     };
     if (!profile?.starting_weight_kg && history.length === 0) {
       updates.starting_weight_kg = w;
@@ -157,40 +164,69 @@ export function WeightScreen() {
     setWeightDate(todayISO());
     setLogSheet(false);
     toast('Weight logged. Your nutrition goals have been updated based on your latest weight.', 'success');
+    } catch (e) {
+      console.error('saveWeight error', e);
+      toast('Could not save weight — please try again', 'error');
+    } finally {
+      setSavingWeight(false);
+    }
   }
 
-  async function addCalories(label: string, calories: number) {
-    if (!user) return;
-    await addCalorieEntry(user.id, label, calories);
-    const entries = await fetchCalorieEntries(user.id);
-    setCalorieEntries(entries);
-    const newTotal = entries.reduce((a, e) => a + e.calories, 0);
-    const updated = await upsertDailyLog(user.id, todayISO(), { calories_consumed: newTotal });
-    setTodayLog(updated);
-    if (newTotal >= calorieTarget && caloriesConsumed < calorieTarget) {
-      toast('Great job! You have reached today calorie target.', 'success');
-    } else if (newTotal > calorieTarget) {
-      toast('You are slightly over today target — no guilt, just awareness. Tomorrow is a fresh start.', 'info');
-    } else {
-      toast(`${calories} kcal added. ${calorieTarget - newTotal} kcal remaining.`, 'info');
+  async function addCalories(label: string, calories: number): Promise<boolean> {
+    if (!user) return false;
+    let entrySaved = false;
+    try {
+      const savedEntry = await addCalorieEntry(user.id, label, calories);
+      if (!savedEntry) throw new Error('The calorie entry was not returned after saving.');
+      entrySaved = true;
+      const entries = await fetchCalorieEntries(user.id);
+      setCalorieEntries(entries);
+      const newTotal = entries.reduce((a, e) => a + e.calories, 0);
+      const updated = await upsertDailyLog(user.id, todayISO(), { calories_consumed: newTotal });
+      setTodayLog(updated);
+      if (newTotal >= calorieTarget && caloriesConsumed < calorieTarget) {
+        toast('Great job! You have reached today calorie target.', 'success');
+      } else if (newTotal > calorieTarget) {
+        toast('You are slightly over today target — no guilt, just awareness. Tomorrow is a fresh start.', 'info');
+      } else {
+        toast(`${calories} kcal added. ${calorieTarget - newTotal} kcal remaining.`, 'info');
+      }
+      return true;
+    } catch (e) {
+      console.error('addCalories error', e);
+      toast(entrySaved
+        ? 'Food was logged, but the daily total could not refresh. Refresh before adding it again.'
+        : 'Could not log calories — please try again', 'error');
+      return entrySaved;
     }
   }
 
   async function removeCalorieEntry(id: string) {
     if (!user) return;
-    await deleteCalorieEntry(id);
-    const entries = await fetchCalorieEntries(user.id);
-    setCalorieEntries(entries);
-    const newTotal = entries.reduce((a, e) => a + e.calories, 0);
-    const updated = await upsertDailyLog(user.id, todayISO(), { calories_consumed: newTotal });
-    setTodayLog(updated);
+    let entryRemoved = false;
+    try {
+      await deleteCalorieEntry(id);
+      entryRemoved = true;
+      setCalorieEntries((current) => current.filter((entry) => entry.id !== id));
+      const entries = await fetchCalorieEntries(user.id);
+      setCalorieEntries(entries);
+      const newTotal = entries.reduce((a, e) => a + e.calories, 0);
+      const updated = await upsertDailyLog(user.id, todayISO(), { calories_consumed: newTotal });
+      setTodayLog(updated);
+    } catch (e) {
+      console.error('removeCalorieEntry error', e);
+      toast(entryRemoved
+        ? 'Entry was removed, but the daily total could not refresh. Refresh the screen to sync it.'
+        : 'Could not remove entry — please try again', 'error');
+    }
   }
 
   async function addCustomCalories() {
     const cal = Number(customCalories);
     const label = customLabel.trim() || 'Custom';
     if (!cal || cal <= 0) return;
-    await addCalories(label, cal);
+    const saved = await addCalories(label, cal);
+    if (!saved) return;
     setCustomLabel('');
     setCustomCalories('');
     setCalorieSheet(false);
@@ -201,6 +237,17 @@ export function WeightScreen() {
   }
 
   const trend = weeklyChange === null ? null : weeklyChange < 0 ? 'down' : weeklyChange > 0 ? 'up' : 'flat';
+  if (loadError) {
+    return (
+      <div className="px-5 pt-6 pb-28 max-w-2xl mx-auto">
+        <div className="flex items-center gap-3 mb-5">
+          <button onClick={back} aria-label="Back" className="tap-target rounded-full p-2 hover:bg-[rgb(var(--bg-soft))] transition"><ArrowLeft size={22} /></button>
+          <h1 className="font-display text-2xl font-semibold tracking-tight">Weight</h1>
+        </div>
+        <ErrorState onRetry={load} />
+      </div>
+    );
+  }
 
   return (
     <div className="px-5 pt-6 pb-28 max-w-2xl mx-auto">
@@ -304,7 +351,7 @@ export function WeightScreen() {
               <span className="text-sm font-semibold">Notes (optional)</span>
               <input className="input mt-1.5" type="text" placeholder="e.g. Felt energetic, Period week" value={weightNotes} onChange={(e) => setWeightNotes(e.target.value)} />
             </label>
-            <Button fullWidth onClick={saveWeight} disabled={!newWeight || Number(newWeight) <= 0}>Save weight</Button>
+            <Button fullWidth onClick={saveWeight} disabled={!newWeight || Number(newWeight) <= 0 || savingWeight}>{savingWeight ? 'Saving…' : 'Save weight'}</Button>
             <p className="text-xs text-faint text-center">Your protein, fibre, calorie and movement goals will update automatically.</p>
           </div>
         </Sheet>

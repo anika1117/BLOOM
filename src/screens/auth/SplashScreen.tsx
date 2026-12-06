@@ -5,17 +5,18 @@ import { useAuth } from '@/context/AuthContext';
 
 export function SplashScreen() {
   const { navigate } = useNav();
-  const { loading, session, profile } = useAuth();
+  const { loading, profileLoading, session, profile, passwordRecovery } = useAuth();
 
   useEffect(() => {
     const t = setTimeout(() => {
-      if (loading) return;
+      if (loading || (session && profileLoading)) return;
+      if (passwordRecovery && session) return;
       if (session && profile?.onboarding_completed) navigate('/home');
-      else if (session) navigate('/onboarding');
-      else navigate('/welcome');
+      else if (session && profile) navigate('/onboarding');
+      else if (!session) navigate('/welcome');
     }, 1900);
     return () => clearTimeout(t);
-  }, [loading, session, profile, navigate]);
+  }, [loading, profileLoading, session, profile, passwordRecovery, navigate]);
 
   return (
     <div className="min-h-screen gradient-sky flex flex-col items-center justify-center px-8">

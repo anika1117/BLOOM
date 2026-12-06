@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useState, useRef } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import { useNav } from '@/context/NavContext';
 import { useToast } from '@/components/ui/Toast';
@@ -9,6 +9,7 @@ import { BREATHING_EXERCISES, MEDITATIONS, STRETCH_ROUTINES, GROUNDING_EXERCISES
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Sheet } from '@/components/ui/Sheet';
+import { ErrorState } from '@/components/ui/Feedback';
 import { ArrowLeft, TrendingUp, Sparkles, Wind, Brain, Activity, Anchor, Quote, Check, Pause, Play, Moon, Heart } from 'lucide-react';
 import { todayISO, dayLabel, isoDate, addDays, dailyPick, formatRelative } from '@/lib/utils';
 import { cn } from '@/lib/cn';
@@ -22,6 +23,7 @@ export function MoodScreen() {
   const [monthLogs, setMonthLogs] = useState<DailyLog[]>([]);
   const [sessions, setSessions] = useState<WellnessSession[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
   const [activeTab, setActiveTab] = useState<'checkin' | 'trends' | 'calm'>('checkin');
   const [breathingExercise, setBreathingExercise] = useState<BreathingExercise | null>(null);
   const [meditation, setMeditation] = useState<MeditationItem | null>(null);
@@ -29,18 +31,35 @@ export function MoodScreen() {
   const [bedtime, setBedtime] = useState<BedtimeRoutine | null>(null);
   const [completedSession, setCompletedSession] = useState<{ type: string; name: string; minutes: number } | null>(null);
   const [note, setNote] = useState('');
+  const [savingMood, setSavingMood] = useState(false);
+  const [savingSession, setSavingSession] = useState(false);
 
-  useEffect(() => {
+  const load = useCallback(async () => {
     if (!user) return;
-    (async () => {
-      setLoading(true);
-      const [l, r, s] = await Promise.all([fetchDailyLog(user.id), fetchRecentLogs(user.id, 14), fetchWellnessSessions(user.id)]);
-      setLog(l); setRecent(r); setSessions(s);
-      const me = new Date(); const ms = addDays(me, -29);
-      setMonthLogs(await fetchLogsRange(user.id, isoDate(ms), isoDate(me)));
+    setLoading(true);
+    setLoadError(false);
+    try {
+      const me = new Date();
+      const ms = addDays(me, -29);
+      const [l, r, s, month] = await Promise.all([
+        fetchDailyLog(user.id),
+        fetchRecentLogs(user.id, 14),
+        fetchWellnessSessions(user.id),
+        fetchLogsRange(user.id, isoDate(ms), isoDate(me)),
+      ]);
+      setLog(l);
+      setRecent(r);
+      setSessions(s);
+      setMonthLogs(month);
+    } catch (e) {
+      console.error('mood load error', e);
+      setLoadError(true);
+    } finally {
       setLoading(false);
-    })();
+    }
   }, [user]);
+
+  useEffect(() => { void load(); }, [load]);
 
   const mood = log?.mood;
   const existingNote = log?.mood_note ?? '';
@@ -72,11 +91,22 @@ export function MoodScreen() {
   sessions.forEach((s) => { typeCounts[s.type] = (typeCounts[s.type] || 0) + 1; });
   const favType = Object.entries(typeCounts).sort((a, b) => b[1] - a[1])[0]?.[0];
 
-  async function save(patch: Partial<DailyLog>, msg?: string) {
-    if (!user) return;
-    const updated = await upsertDailyLog(user.id, todayISO(), patch);
-    setLog(updated);
-    if (msg) toast(msg, 'success');
+  async function save(patch: Partial<DailyLog>, msg?: string): Promise<boolean> {
+    if (!user || savingMood) return false;
+    setSavingMood(true);
+    try {
+      const updated = await upsertDailyLog(user.id, todayISO(), patch);
+      if (!updated) throw new Error('The daily log was not returned after saving.');
+      setLog(updated);
+      if (msg) toast(msg, 'success');
+      return true;
+    } catch (e) {
+      console.error('mood save error', e);
+      toast('Could not save your mood. Please try again.', 'error');
+      return false;
+    } finally {
+      setSavingMood(false);
+    }
   }
 
   function selectMood(m: typeof MOODS[0]) {
@@ -84,17 +114,36 @@ export function MoodScreen() {
   }
 
   async function completeSession(type: WellnessSession['type'], name: string, minutes: number) {
-    if (!user) return;
-    await logWellnessSession(user.id, { type, name, duration_minutes: minutes });
-    setSessions(await fetchWellnessSessions(user.id));
-    setBreathingExercise(null);
-    setMeditation(null);
-    setStretch(null);
-    setBedtime(null);
-    setCompletedSession({ type, name, minutes });
+    if (!user || savingSession) return;
+    setSavingSession(true);
+    try {
+      const saved = await logWellnessSession(user.id, { type, name, duration_minutes: minutes });
+      setSessions((current) => [saved, ...current.filter((session) => session.id !== saved.id)]);
+      setBreathingExercise(null);
+      setMeditation(null);
+      setStretch(null);
+      setBedtime(null);
+      setCompletedSession({ type, name, minutes });
+    } catch (e) {
+      console.error('wellness session save error', e);
+      toast('Your session could not be saved. Please try again.', 'error');
+    } finally {
+      setSavingSession(false);
+    }
   }
 
   if (loading) return <div className="px-5 py-6 space-y-4"><div className="skeleton h-96 rounded-3xl" /></div>;
+  if (loadError) {
+    return (
+      <div className="px-5 pt-6 pb-28 max-w-2xl mx-auto">
+        <div className="flex items-center gap-3 mb-5">
+          <button onClick={back} aria-label="Back" className="tap-target rounded-full p-2 hover:bg-[rgb(var(--bg-soft))] transition"><ArrowLeft size={22} /></button>
+          <h1 className="font-display text-2xl font-semibold tracking-tight">Mood &amp; Stress</h1>
+        </div>
+        <ErrorState onRetry={() => void load()} message="We couldn't load your mood and wellness data. Check your connection and try again." />
+      </div>
+    );
+  }
 
   return (
     <div className="px-5 pt-6 pb-28 max-w-2xl mx-auto">
@@ -120,7 +169,7 @@ export function MoodScreen() {
             <p className="text-xs text-soft mb-4">Tap one — takes less than 10 seconds.</p>
             <div className="grid grid-cols-4 gap-2.5">
               {MOODS.map((m) => (
-                <button key={m.id} onClick={() => selectMood(m)} aria-pressed={mood === m.id}
+                <button key={m.id} onClick={() => selectMood(m)} aria-pressed={mood === m.id} disabled={savingMood}
                   className={cn('flex flex-col items-center gap-1.5 py-3 rounded-2xl border-2 transition-all btn-press',
                     mood === m.id ? 'border-transparent shadow-soft' : 'border-soft')}
                   style={mood === m.id ? { background: `${m.color}22` } : {}}>
@@ -136,7 +185,7 @@ export function MoodScreen() {
               <span className="text-sm font-semibold">A note for today <span className="text-faint font-normal">(optional)</span></span>
               <textarea className="input mt-1.5 min-h-[90px] resize-none" placeholder="One sentence about how you feel..." value={note || existingNote} onChange={(e) => setNote(e.target.value)} />
             </label>
-            <Button fullWidth className="mt-3" onClick={() => save({ mood_note: note || existingNote }, 'Note saved')}><Check size={18} /> Save note</Button>
+            <Button fullWidth className="mt-3" onClick={() => void save({ mood_note: note || existingNote }, 'Note saved')} disabled={savingMood}><Check size={18} /> {savingMood ? 'Saving…' : 'Save note'}</Button>
             <p className="text-xs text-soft text-center mt-3">All feelings are welcome here. Naming them is part of caring for yourself.</p>
           </Card>
         </div>
@@ -487,7 +536,6 @@ function BreathingExperience({ exercise, onClose, onComplete }: { exercise: Brea
   function finish() { onComplete(Math.max(1, Math.round(elapsed / 60))); }
 
   const progress = Math.min(100, (elapsed / targetSeconds) * 100);
-  const phaseProgress = currentPhase ? Math.min(100, (phaseElapsed / currentPhase.seconds) * 100) : 0;
 
   return (
     <Sheet open onClose={onClose} title={exercise.name}>
@@ -874,7 +922,6 @@ function BedtimeExperience({ routine, onClose, onComplete }: { routine: BedtimeR
 
 // ============ Completion Screen ============
 function CompletionScreen({ session, onClose, onMoodCheck }: { session: { type: string; name: string; minutes: number }; onClose: () => void; onMoodCheck: () => void }) {
-  const typeEmoji = session.type === 'breathing' ? '🫁' : session.type === 'meditation' ? '🧘‍♀️' : session.type === 'stretching' ? '🤸‍♀️' : '🌙';
   return (
     <Sheet open onClose={onClose} title="">
       <div className="text-center py-8">

@@ -3,6 +3,7 @@ import { Moon, Smile, Activity } from 'lucide-react';
 import { MOODS } from '@/lib/constants';
 import type { DailyLog, Mood } from '@/lib/types';
 import { useNav } from '@/context/NavContext';
+import { totalActivityMinutes } from '@/lib/utils';
 
 export function SummaryCards({ log }: { log: DailyLog | null }) {
   const { navigate } = useNav();
@@ -31,8 +32,8 @@ export function SummaryCards({ log }: { log: DailyLog | null }) {
         icon={<Activity size={16} />}
         tone="#ff7335"
         label="Move"
-        value={log?.activity_minutes ? `${log.activity_minutes}m` : '—'}
-        sub={log?.activity_type || 'Take a walk'}
+        value={totalActivityMinutes(log) > 0 ? `${totalActivityMinutes(log)}m` : '—'}
+        sub={log?.activity_type || (totalActivityMinutes(log) > 0 ? 'Logged today' : 'Take a walk')}
       />
     </div>
   );

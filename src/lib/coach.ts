@@ -1,6 +1,6 @@
 import type { DailyLog, Profile } from './types';
 import { TARGETS } from './constants';
-import { pct, cycleDayNumber, phaseFor, daysUntilPeriod, firstName } from './utils';
+import { cycleDayNumber, phaseFor, daysUntilPeriod, firstName, totalActivityMinutes } from './utils';
 
 interface CoachContext {
   profile: Profile | null;
@@ -133,7 +133,7 @@ export function coachReply(userText: string, ctx: CoachContext): CoachReply {
       const gaps: string[] = [];
       if ((log.hydration_glasses ?? 0) < TARGETS.hydration_glasses) gaps.push('a glass of water');
       if ((log.protein_g ?? 0) < (ctx.profile?.protein_goal_g ?? TARGETS.protein_g) * 0.5) gaps.push('some protein');
-      if ((log.activity_minutes ?? 0) < TARGETS.activity_minutes) gaps.push('a short walk');
+      if (totalActivityMinutes(log) < TARGETS.activity_minutes) gaps.push('a short walk');
       if ((log.sleep_hours ?? 0) < 7) gaps.push('an earlier bedtime');
       if (gaps.length === 0) {
         return {
@@ -165,7 +165,7 @@ export function coachReply(userText: string, ctx: CoachContext): CoachReply {
   // ----- Food / nutrition — adapts to diet + egg preference
   if (/\b(eat|food|meal|diet|nutrition|breakfast|lunch|dinner|recipe)\b/.test(t)) {
     const diet = ctx.profile?.diet;
-    const eatsEggs = ctx.profile?.eats_eggs === 'yes';
+    const eatsEggs = ctx.profile?.eats_eggs === true;
     const vegNote = ' Think dal, paneer, tofu, Greek yoghurt, lentils, chickpeas, nuts and seeds.';
     const nonVegNote = ' Alongside the vegetarian options, chicken and fish work well too.';
     const eggNote = eatsEggs ? ' Eggs are a lovely complete protein for you.' : '';

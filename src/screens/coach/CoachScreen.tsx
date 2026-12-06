@@ -1,16 +1,25 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useCallback } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import { useNav } from '@/context/NavContext';
 import { useToast } from '@/components/ui/Toast';
-import { fetchCoachMessages, addCoachMessage, clearCoachMessages, fetchDailyLog, fetchRecentLogs, fetchCycles } from '@/lib/api';
+import { fetchCoachMessages, addCoachMessage, clearCoachMessages } from '@/lib/api';
 import { coachReply, COACH_GREETING } from '@/lib/coach';
-import type { CoachMessage, DailyLog } from '@/lib/types';
-import { Card } from '@/components/ui/Card';
+import { askBloomAI, type BloomAIAnswer, type BloomAIHistoryMessage } from '@/lib/bloomAi';
+import type { CoachMessage } from '@/lib/types';
 import { Button } from '@/components/ui/Button';
+import { ErrorState } from '@/components/ui/Feedback';
 import { ArrowLeft, Send, Sparkles, Trash2, Loader2, Flower2 } from 'lucide-react';
 import { firstName, formatRelative } from '@/lib/utils';
 
 interface UIMessage extends CoachMessage { suggestions?: string[] }
+interface PendingAssistantMessage { id: string; content: string }
+interface FailedQuestion {
+  text: string;
+  userMessageId: string;
+  userMessageSaved: boolean;
+  pendingAssistant: PendingAssistantMessage | null;
+  errorMessage: string;
+}
 
 export function CoachScreen() {
   const { user, profile } = useAuth();
@@ -20,47 +29,97 @@ export function CoachScreen() {
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [todayLog, setTodayLog] = useState<DailyLog | null>(null);
-  const [recentLogs, setRecentLogs] = useState<DailyLog[]>([]);
-  const [lastPeriodStart, setLastPeriodStart] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState(false);
+  const [failedQuestion, setFailedQuestion] = useState<FailedQuestion | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
+  const load = useCallback(async () => {
     if (!user) return;
-    (async () => {
-      setLoading(true);
-      const [msgs, log, recent, cycles] = await Promise.all([fetchCoachMessages(user.id), fetchDailyLog(user.id), fetchRecentLogs(user.id, 7), fetchCycles(user.id)]);
-      setLastPeriodStart(cycles[0]?.start_date ?? null);
+    setLoading(true);
+    setLoadError(false);
+    try {
+      const msgs = await fetchCoachMessages(user.id);
       setMessages(msgs.map((m) => m));
-      setTodayLog(log);
-      setRecentLogs(recent);
       if (msgs.length === 0) {
         const greet = COACH_GREETING(firstName(profile?.full_name || ''));
-        await addCoachMessage(user.id, 'coach', greet.text);
-        setMessages([{ id: 'greet', user_id: user.id, role: 'coach', content: greet.text, created_at: new Date().toISOString(), suggestions: greet.suggestions }]);
+        const savedGreeting = await addCoachMessage(user.id, 'coach', greet.text);
+        setMessages([{ ...savedGreeting, suggestions: greet.suggestions }]);
       }
+    } catch (e) {
+      console.error('coach load error', e);
+      setLoadError(true);
+    } finally {
       setLoading(false);
-    })();
-  }, [user]); // eslint-disable-line react-hooks/exhaustive-deps
+    }
+  }, [user, profile?.full_name]);
+
+  useEffect(() => { void load(); }, [load]);
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
   }, [messages, busy]);
 
-  async function send(text: string) {
-    if (!user || !text.trim() || busy) return;
-    const userMsg: UIMessage = { id: 'u-' + Date.now(), user_id: user.id, role: 'user', content: text, created_at: new Date().toISOString() };
-    setMessages((m) => [...m, userMsg]);
-    setInput('');
+  async function send(text: string, isRetry = false) {
+    const question = text.trim();
+    if (!user || !question || busy) return;
+    const retryState = isRetry ? failedQuestion : null;
+    const userMessageId = retryState?.userMessageId ?? globalThis.crypto.randomUUID();
+    if (!isRetry) {
+      const userMsg: UIMessage = { id: userMessageId, user_id: user.id, role: 'user', content: question, created_at: new Date().toISOString() };
+      setMessages((current) => [...current, userMsg]);
+      setInput('');
+    }
+    setFailedQuestion(null);
     setBusy(true);
+    let userMessageSaved = retryState?.userMessageSaved ?? false;
+    let savedUserMessage = messages.find((message) => message.id === userMessageId) ?? null;
+    let pendingAssistant = retryState?.pendingAssistant ?? null;
     try {
-      await addCoachMessage(user.id, 'user', text);
-      const reply = coachReply(text, { profile, todayLog, lastLogs: recentLogs, lastPeriodStart });
-      await addCoachMessage(user.id, 'coach', reply.text);
-      setMessages((m) => [...m, { id: 'c-' + Date.now(), user_id: user.id, role: 'coach', content: reply.text, created_at: new Date().toISOString(), suggestions: reply.suggestions }]);
+      if (!userMessageSaved) {
+        savedUserMessage = await addCoachMessage(user.id, 'user', question, userMessageId);
+        userMessageSaved = true;
+        setMessages((current) => current.map((message) => (
+          message.id === userMessageId ? { ...savedUserMessage!, suggestions: message.suggestions } : message
+        )));
+      }
+      if (!pendingAssistant) {
+        const history = getRecentConversation(messages, question, user.id);
+        const reply = await askBloomAI(question, history);
+        pendingAssistant = { id: globalThis.crypto.randomUUID(), content: formatBloomAIAnswer(reply) };
+      }
+
+      const savedAssistantMessage = await addCoachMessage(
+        user.id,
+        'coach',
+        pendingAssistant.content,
+        pendingAssistant.id,
+      );
+      // Keep the suggestion chips, but never use a rule-based reply as the answer.
+      const suggestions = coachReply(question, {
+        profile,
+        todayLog: null,
+        lastLogs: [],
+        lastPeriodStart: null,
+      }).suggestions;
+      setMessages((current) => {
+        const withSavedUser = savedUserMessage
+          ? current.map((message) => message.id === userMessageId
+            ? { ...savedUserMessage!, suggestions: message.suggestions }
+            : message)
+          : current;
+        return [
+          ...withSavedUser.filter((message) => message.id !== savedAssistantMessage.id),
+          { ...savedAssistantMessage, suggestions },
+        ];
+      });
     } catch (e) {
-      console.error(e);
-      toast('Could not send — try again', 'error');
+      console.error('BLOOM AI chat request failed', e);
+      const errorMessage = e instanceof Error
+        ? e.message
+        : 'An unexpected error occurred while contacting BLOOM AI.';
+      setFailedQuestion({ text: question, userMessageId, userMessageSaved, pendingAssistant, errorMessage });
+      setInput(question);
+      toast(errorMessage, 'error');
     } finally {
       setBusy(false);
     }
@@ -68,11 +127,18 @@ export function CoachScreen() {
 
   async function clearChat() {
     if (!user) return;
-    await clearCoachMessages(user.id);
-    const greet = COACH_GREETING(firstName(profile?.full_name || ''));
-    await addCoachMessage(user.id, 'coach', greet.text);
-    setMessages([{ id: 'greet', user_id: user.id, role: 'coach', content: greet.text, created_at: new Date().toISOString(), suggestions: greet.suggestions }]);
-    toast('Conversation refreshed', 'info');
+    try {
+      await clearCoachMessages(user.id);
+      const greet = COACH_GREETING(firstName(profile?.full_name || ''));
+      const savedGreeting = await addCoachMessage(user.id, 'coach', greet.text);
+      setMessages([{ ...savedGreeting, suggestions: greet.suggestions }]);
+      setFailedQuestion(null);
+      setInput('');
+      toast('Conversation refreshed', 'info');
+    } catch (e) {
+      console.error(e);
+      toast('Could not refresh conversation — try again', 'error');
+    }
   }
 
   return (
@@ -99,6 +165,8 @@ export function CoachScreen() {
             <div className="skeleton h-16 w-3/4 rounded-2xl" />
             <div className="skeleton h-16 w-2/3 rounded-2xl ml-auto" />
           </div>
+        ) : loadError ? (
+          <ErrorState onRetry={load} />
         ) : (
           <div className="space-y-4">
             {messages.map((m) => (
@@ -121,6 +189,19 @@ export function CoachScreen() {
                 </div>
               </div>
             ))}
+            {failedQuestion && (
+              <div role="alert" className="card p-4 border border-[rgb(var(--warning))] space-y-3">
+                <p className="text-sm text-soft">{failedQuestion.errorMessage} The question was not replaced with a rule-based answer. Check the BLOOM-AI server and Ollama, then retry.</p>
+                <button
+                  type="button"
+                  onClick={() => { void send(failedQuestion.text, true); }}
+                  disabled={busy}
+                  className="chip btn-press disabled:opacity-50"
+                >
+                  Retry question
+                </button>
+              </div>
+            )}
             {busy && (
               <div className="flex items-center gap-2 text-soft text-sm">
                 <Loader2 size={16} className="animate-spin" /> Bloom is reflecting…
@@ -137,9 +218,9 @@ export function CoachScreen() {
             placeholder="Tell Bloom how you’re feeling…"
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            disabled={busy}
+            disabled={busy || loadError}
           />
-          <Button type="submit" size="md" disabled={busy || !input.trim()} className="!px-4 !py-3.5">
+          <Button type="submit" size="md" disabled={busy || loadError || !input.trim()} className="!px-4 !py-3.5">
             <Send size={18} />
           </Button>
         </form>
@@ -147,4 +228,32 @@ export function CoachScreen() {
       </div>
     </div>
   );
+}
+
+function formatBloomAIAnswer(reply: BloomAIAnswer): string {
+  if (reply.sources.length === 0) return reply.answer;
+  const citations = reply.sources
+    .map((source) => `- ${source.filename} (page ${source.page})`)
+    .join('\n');
+  return `${reply.answer}\n\nSources:\n${citations}`;
+}
+
+function getRecentConversation(messages: UIMessage[], currentQuestion: string, userId: string): BloomAIHistoryMessage[] {
+  const userMessages = messages.filter((message) => message.user_id === userId);
+  const firstUserMessageIndex = userMessages.findIndex((message) => message.role === 'user');
+  if (firstUserMessageIndex < 0) return [];
+
+  const conversation = userMessages.slice(firstUserMessageIndex);
+  const lastMessage = conversation[conversation.length - 1];
+  if (lastMessage?.role === 'user' && lastMessage.content.trim() === currentQuestion.trim()) {
+    conversation.pop();
+  }
+
+  return conversation
+    .filter((message) => message.content.trim())
+    .slice(-6)
+    .map((message) => ({
+      role: message.role === 'user' ? 'user' : 'assistant',
+      content: message.content,
+    }));
 }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import { useNav } from '@/context/NavContext';
 import { useToast } from '@/components/ui/Toast';
@@ -9,7 +9,7 @@ import { CYCLE_INSIGHTS } from '@/lib/moduleData';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Sheet } from '@/components/ui/Sheet';
-import { EmptyState } from '@/components/ui/Feedback';
+import { EmptyState, ErrorState } from '@/components/ui/Feedback';
 import { ProgressRing } from '@/components/ui/ProgressRing';
 import { ArrowLeft, Plus, HeartPulse, Trash2, Edit3, Flower2, Sparkles, ChevronLeft, ChevronRight, Info } from 'lucide-react';
 import { daysUntilPeriod, cycleDayNumber, phaseFor, shortDate, daysBetween, todayISO, isoDate, dateFromISO, addDays, dailyPick, avgCycleLength } from '@/lib/utils';
@@ -26,18 +26,26 @@ export function CycleScreen() {
   const { toast } = useToast();
   const [cycles, setCycles] = useState<PeriodCycle[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
   const [sheet, setSheet] = useState<null | { mode: 'add' | 'edit'; cycle?: PeriodCycle; prefillDate?: string }>(null);
   const [activeTab, setActiveTab] = useState<'calendar' | 'insights'>('calendar');
   const [calMonth, setCalMonth] = useState(() => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), 1); });
 
-  useEffect(() => {
+  const load = useCallback(async () => {
     if (!user) return;
-    (async () => {
-      setLoading(true);
+    setLoading(true);
+    setLoadError(false);
+    try {
       setCycles(await fetchCycles(user.id));
+    } catch (e) {
+      console.error('cycle load error', e);
+      setLoadError(true);
+    } finally {
       setLoading(false);
-    })();
+    }
   }, [user]);
+
+  useEffect(() => { void load(); }, [load]);
 
   const computed = avgCycleLength(cycles.map((c) => ({ start_date: c.start_date })));
   const cycleLen = computed ?? profile?.cycle_length_days ?? 28;
@@ -127,6 +135,18 @@ export function CycleScreen() {
 
   if (loading) {
     return <div className="px-5 py-6 space-y-4"><div className="skeleton h-48 rounded-3xl" /><div className="skeleton h-32 rounded-3xl" /></div>;
+  }
+
+  if (loadError) {
+    return (
+      <div className="px-5 pt-6 pb-28 max-w-2xl mx-auto">
+        <div className="flex items-center gap-3 mb-5">
+          <button onClick={back} aria-label="Back" className="tap-target rounded-full p-2 hover:bg-[rgb(var(--bg-soft))] transition"><ArrowLeft size={22} /></button>
+          <h1 className="font-display text-2xl font-semibold tracking-tight">Cycle tracking</h1>
+        </div>
+        <ErrorState onRetry={() => void load()} message="We couldn't load your cycle history. Check your connection and try again." />
+      </div>
+    );
   }
 
   const calYear = calMonth.getFullYear();

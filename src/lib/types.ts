@@ -1,6 +1,6 @@
 export type DiagnosisStatus = 'diagnosed' | 'suspected' | 'not_sure';
 export type Diet = 'vegetarian' | 'non_vegetarian' | 'vegan';
-export type EggPref = 'yes' | 'no';
+
 export type ActivityLevel = 'sedentary' | 'light' | 'moderate' | 'active';
 export type Mood = 'happy' | 'calm' | 'motivated' | 'neutral' | 'sad' | 'anxious' | 'angry' | 'stressed';
 export type Theme = 'light' | 'dark';
@@ -18,7 +18,7 @@ export interface Profile {
   cycle_length_days: number | null;
   symptoms: string[];
   diet: Diet | null;
-  eats_eggs: EggPref | null;
+  eats_eggs: boolean | null;
   activity_level: ActivityLevel | null;
   sleep_hours: number | null;
   goals: string[];
@@ -169,7 +169,7 @@ export interface OnboardingData {
   cycle_length_days: number | null;
   symptoms: string[];
   diet: Diet | null;
-  eats_eggs: EggPref | null;
+  eats_eggs: boolean | null;
   activity_level: ActivityLevel | null;
   sleep_hours: number | null;
   goals: string[];

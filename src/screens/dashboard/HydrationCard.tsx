@@ -13,7 +13,6 @@ export function HydrationCard({ glasses, onAdd }: Props) {
   const { navigate } = useNav();
   const target = TARGETS.hydration_glasses;
   const p = pct(glasses, target);
-  const remaining = Math.max(0, target - glasses);
 
   return (
     <Card className="relative overflow-hidden" interactive onClick={() => navigate('/water')}>

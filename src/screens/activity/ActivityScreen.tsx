@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, useCallback, useRef } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import { useNav } from '@/context/NavContext';
 import { useToast } from '@/components/ui/Toast';
@@ -8,14 +8,14 @@ import { WORKOUTS, ACTIVITY_TIPS } from '@/lib/moduleData';
 import type { WorkoutSuggestion } from '@/lib/moduleData';
 import { addSessionAndRecompute, aggregateSessions, fetchSessionsForDate, recomputeDailyLog, deleteSession, buildSession } from '@/lib/activityService';
 import type { ActivitySession } from '@/lib/activityService';
-import { estimateCalories, stepsToMinutes, minutesToSteps, walkingPaceToIntensity, cyclingIntensityFromSpeed, paceToSpeedKmh } from '@/lib/activityEngine';
+import { estimateCalories, stepsToMinutes, minutesToSteps, walkingPaceToIntensity, cyclingIntensityFromSpeed } from '@/lib/activityEngine';
 import type { ActivityType, Intensity, Pace } from '@/lib/activityEngine';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Sheet } from '@/components/ui/Sheet';
-import { ProgressRing } from '@/components/ui/ProgressRing';
-import { ArrowLeft, Plus, Minus, TrendingUp, Flame, Sparkles, Footprints, Clock, Activity as ActivityIcon, Dumbbell, Heart, Check, Trash2 } from 'lucide-react';
-import { todayISO, pct, dayLabel, isoDate, addDays, dailyPick } from '@/lib/utils';
+import { ErrorState } from '@/components/ui/Feedback';
+import { ArrowLeft, Plus, TrendingUp, Flame, Sparkles, Footprints, Clock, Activity as ActivityIcon, Heart, Check, Trash2 } from 'lucide-react';
+import { todayISO, pct, dayLabel, isoDate, addDays, dailyPick, totalActivityMinutes, consecutiveDayStreak } from '@/lib/utils';
 import { TARGETS } from '@/lib/constants';
 import { cn } from '@/lib/cn';
 
@@ -71,6 +71,7 @@ export function ActivityScreen() {
   const [recent, setRecent] = useState<DailyLog[]>([]);
   const [monthLogs, setMonthLogs] = useState<DailyLog[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
   const [workoutSheet, setWorkoutSheet] = useState<WorkoutSuggestion | null>(null);
   const [activeTab, setActiveTab] = useState<'today' | 'workouts' | 'learn'>('today');
   const [logSheet, setLogSheet] = useState<ActivityType | null>(null);
@@ -78,6 +79,7 @@ export function ActivityScreen() {
   // Today's sessions — source of truth for every number on this screen.
   const [sessions, setSessions] = useState<ActivitySession[]>([]);
   const [saving, setSaving] = useState(false);
+  const sessionSubmissionIds = useRef(new Map<string, string>());
 
   // Log-sheet form state
   const [inputMode, setInputMode] = useState<'steps' | 'duration'>('steps');
@@ -90,20 +92,44 @@ export function ActivityScreen() {
   const [manualCal, setManualCal] = useState('');
   const [useManual, setUseManual] = useState(false);
 
-  useEffect(() => {
+  function getSessionSubmission(session: ReturnType<typeof buildSession>) {
+    const key = JSON.stringify({ userId: user?.id, date: todayISO(), session });
+    let id = sessionSubmissionIds.current.get(key);
+    if (!id) {
+      id = globalThis.crypto.randomUUID();
+      sessionSubmissionIds.current.set(key, id);
+    }
+    return { key, id };
+  }
+
+  const load = useCallback(async () => {
     if (!user) return;
-    (async () => {
-      setLoading(true);
-      const [l, r, s] = await Promise.all([
-        fetchDailyLog(user.id), fetchRecentLogs(user.id, 7),
+    setLoading(true);
+    setLoadError(false);
+    try {
+      const me = new Date();
+      const ms = addDays(me, -29);
+      const [l, r, s, ml] = await Promise.all([
+        fetchDailyLog(user.id),
+        fetchRecentLogs(user.id, 7),
         fetchSessionsForDate(user.id, todayISO()),
+        fetchLogsRange(user.id, isoDate(ms), isoDate(me)),
       ]);
-      setLog(l); setRecent(r); setSessions(s);
-      const me = new Date(); const ms = addDays(me, -29);
-      setMonthLogs(await fetchLogsRange(user.id, isoDate(ms), isoDate(me)));
+      setLog(l);
+      setRecent(r);
+      setSessions(s);
+      setMonthLogs(ml);
+    } catch (e) {
+      console.error('activity load error', e);
+      setLoadError(true);
+    } finally {
       setLoading(false);
-    })();
+    }
   }, [user]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
 
   const totals = aggregateSessions(sessions);
   const activityMins = totals.otherMinutes;
@@ -120,25 +146,28 @@ export function ActivityScreen() {
   const movementComplete = walkingMet >= 100 || strengthMet >= 100;
 
   const streak = useMemo(() => {
-    let s = activityMins > 0 || strengthMins > 0 || steps > 0 ? 1 : 0;
-    for (let i = 1; i < recent.length; i++) {
-      if ((recent[i].activity_minutes ?? 0) > 0 || (recent[i].strength_minutes ?? 0) > 0 || (recent[i].steps ?? 0) > 0) s++;
-      else break;
-    }
-    return s;
-  }, [recent, activityMins, strengthMins, steps]);
+    const today = todayISO();
+    const todayEntry = {
+      ...(log ?? {}),
+      log_date: today,
+      activity_minutes: activityMins,
+      strength_minutes: strengthMins,
+      walking_minutes: walking,
+      steps,
+    } as DailyLog;
+    const merged = [todayEntry, ...recent.filter((l) => l.log_date !== today)];
+    return consecutiveDayStreak(merged, (l) => totalActivityMinutes(l) > 0 || (l.steps ?? 0) > 0, { allowTodayPending: true });
+  }, [log, recent, activityMins, strengthMins, walking, steps]);
 
-  const weekAvg = recent.length ? Math.round(recent.reduce((a, l) => a + (l.activity_minutes ?? 0) + (l.strength_minutes ?? 0), 0) / recent.length) : 0;
-  const monthAvg = monthLogs.length ? Math.round(monthLogs.reduce((a, l) => a + (l.activity_minutes ?? 0) + (l.strength_minutes ?? 0), 0) / monthLogs.length) : 0;
   const walkingDays = recent.filter((l) => (l.steps ?? 0) > 0 || (l.walking_minutes ?? 0) > 0).length;
   const strengthDays = recent.filter((l) => (l.strength_minutes ?? 0) > 0).length;
-  const activeDays = recent.filter((l) => (l.activity_minutes ?? 0) > 0 || (l.strength_minutes ?? 0) > 0 || (l.steps ?? 0) > 0).length;
-  const weekMinutes = recent.reduce((a, l) => a + (l.activity_minutes ?? 0) + (l.strength_minutes ?? 0), 0);
-  const monthMinutes = monthLogs.reduce((a, l) => a + (l.activity_minutes ?? 0) + (l.strength_minutes ?? 0), 0);
+  const activeDays = recent.filter((l) => totalActivityMinutes(l) > 0 || (l.steps ?? 0) > 0).length;
+  const weekMinutes = recent.reduce((a, l) => a + totalActivityMinutes(l), 0);
+  const monthMinutes = monthLogs.reduce((a, l) => a + totalActivityMinutes(l), 0);
   const longestStreak = useMemo(() => {
     let max = 0, cur = 0;
-    for (const l of [...recent].reverse()) {
-      if ((l.activity_minutes ?? 0) > 0 || (l.strength_minutes ?? 0) > 0 || (l.steps ?? 0) > 0) { cur++; max = Math.max(max, cur); }
+    for (const l of [...recent].sort((a, b) => a.log_date.localeCompare(b.log_date))) {
+      if (totalActivityMinutes(l) > 0 || (l.steps ?? 0) > 0) { cur++; max = Math.max(max, cur); }
       else cur = 0;
     }
     return max;
@@ -212,13 +241,15 @@ export function ActivityScreen() {
           ...(logSheet === 'cycling' && speed ? { calcInputs: { avgSpeedKmh: speed } } : {}),
         });
       }
-      const updated = await addSessionAndRecompute(user.id, session, todayISO());
+      const submission = getSessionSubmission(session);
+      const updated = await addSessionAndRecompute(user.id, session, todayISO(), submission.id);
       setSessions(await fetchSessionsForDate(user.id, todayISO()));
       if (updated) {
         setLog(updated);
         setRecent((prev) => [updated, ...prev.filter((l) => l.log_date !== todayISO())].slice(0, 7));
       }
       toast('Activity logged — summary updated', 'success');
+      sessionSubmissionIds.current.delete(submission.key);
       setLogSheet(null);
     } catch (e) {
       console.error(e);
@@ -230,17 +261,35 @@ export function ActivityScreen() {
 
   async function removeSession(id: string) {
     if (!user) return;
-    await deleteSession(id);
-    const fresh = await fetchSessionsForDate(user.id, todayISO());
-    setSessions(fresh);
-    const updated = await recomputeDailyLog(user.id, todayISO());
-    if (updated) {
+    try {
+      await deleteSession(id);
+      const fresh = await fetchSessionsForDate(user.id, todayISO());
+      setSessions(fresh);
+      const updated = await recomputeDailyLog(user.id, todayISO());
       setLog(updated);
-      setRecent((prev) => [updated, ...prev.filter((l) => l.log_date !== todayISO())].slice(0, 7));
+      if (updated) {
+        setRecent((prev) => [updated, ...prev.filter((l) => l.log_date !== todayISO())].slice(0, 7));
+      } else {
+        setRecent((prev) => prev.filter((l) => l.log_date !== todayISO()));
+      }
+    } catch (e) {
+      console.error('removeSession error', e);
+      toast('Could not remove session — please try again', 'error');
     }
   }
 
   if (loading) return <div className="px-5 py-6 space-y-4"><div className="skeleton h-96 rounded-3xl" /></div>;
+  if (loadError) {
+    return (
+      <div className="px-5 pt-6 pb-28 max-w-2xl mx-auto">
+        <div className="flex items-center gap-3 mb-5">
+          <button onClick={back} aria-label="Back" className="tap-target rounded-full p-2 hover:bg-[rgb(var(--bg-soft))] transition"><ArrowLeft size={22} /></button>
+          <h1 className="font-display text-2xl font-semibold tracking-tight">Movement</h1>
+        </div>
+        <ErrorState onRetry={load} />
+      </div>
+    );
+  }
 
   return (
     <div className="px-5 pt-6 pb-28 max-w-2xl mx-auto">
@@ -348,7 +397,7 @@ export function ActivityScreen() {
             </Card>
             <Card className="p-3 text-center">
               <Clock size={18} style={{ color: '#ff7335' }} className="mx-auto" />
-              <p className="font-display text-lg font-bold mt-1">{activityMins + strengthMins}</p>
+              <p className="font-display text-lg font-bold mt-1">{activityMins + strengthMins + walking}</p>
               <p className="text-[10px] text-faint">Total min</p>
             </Card>
           </div>
@@ -369,7 +418,7 @@ export function ActivityScreen() {
             </div>
             <div className="flex items-end justify-between gap-1 h-20">
               {recent.slice().reverse().map((l, i) => {
-                const total = (l.activity_minutes ?? 0) + (l.strength_minutes ?? 0);
+                const total = totalActivityMinutes(l);
                 const lp = Math.min(100, (total / TARGETS.activity_minutes) * 100);
                 const hit = total >= TARGETS.activity_minutes;
                 return (
@@ -472,13 +521,15 @@ export function ActivityScreen() {
         try {
           const r = estimateCalories({ type, subtype, intensity, weightKg: weight, durationMinutes: mins });
           const session = buildSession({ type, subtype, intensity, durationMinutes: mins, weightKg: weight, met: r.met, estimate: r.estimatedCalories, method: r.method });
-          const updated = await addSessionAndRecompute(user.id, session, todayISO());
+          const submission = getSessionSubmission(session);
+          const updated = await addSessionAndRecompute(user.id, session, todayISO(), submission.id);
           setSessions(await fetchSessionsForDate(user.id, todayISO()));
           if (updated) {
             setLog(updated);
             setRecent((prev) => [updated, ...prev.filter((l) => l.log_date !== todayISO())].slice(0, 7));
           }
           toast('Workout logged — summary updated', 'success');
+          sessionSubmissionIds.current.delete(submission.key);
           setWorkoutSheet(null);
         } catch (e) {
           console.error(e);

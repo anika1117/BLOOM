@@ -9,7 +9,16 @@ interface NavState {
 
 const NavContext = createContext<NavState | undefined>(undefined);
 
+function isAuthCallbackHash(hash: string): boolean {
+  const raw = hash.replace(/^#/, '');
+  if (!raw || raw.startsWith('/')) return false;
+  return /(?:^|&)(?:access_token|refresh_token|type|error|error_code|error_description)=/.test(raw);
+}
+
 function parseHash(): { route: string; params: Record<string, string> } {
+  if (isAuthCallbackHash(window.location.hash)) {
+    return { route: '/', params: {} };
+  }
   const h = window.location.hash.replace(/^#/, '') || '/';
   const [path, query] = h.split('?');
   const params: Record<string, string> = {};

@@ -11,18 +11,24 @@ export function WeightCard() {
   const { user, profile } = useAuth();
   const { navigate } = useNav();
   const [history, setHistory] = useState<WeightEntry[]>([]);
+  const [loadError, setLoadError] = useState(false);
 
   useEffect(() => {
     if (!user) return;
     (async () => {
-      const h = await fetchWeightHistory(user.id);
-      setHistory(h);
+      try {
+        setLoadError(false);
+        const h = await fetchWeightHistory(user.id);
+        setHistory(h);
+      } catch (e) {
+        console.error('weight card load error', e);
+        setLoadError(true);
+      }
     })();
   }, [user]);
 
   const currentWeight = history[0]?.weight_kg ?? profile?.weight_kg ?? null;
   const goalWeight = profile?.goal_weight_kg ?? null;
-  const startingWeight = profile?.weight_kg ?? null;
 
   const weeklyChange = (() => {
     if (history.length < 2) return null;
@@ -32,7 +38,6 @@ export function WeightCard() {
     return null;
   })();
 
-  const totalChange = currentWeight && startingWeight ? +(currentWeight - startingWeight).toFixed(1) : null;
   const trend = weeklyChange === null ? null : weeklyChange < 0 ? 'down' : weeklyChange > 0 ? 'up' : 'flat';
   const calorieTarget = calorieTargetFor(currentWeight);
 
@@ -55,6 +60,7 @@ export function WeightCard() {
       </div>
 
       <div className="relative mt-3 flex items-center gap-4 text-xs">
+        {loadError && <span className="text-[rgb(var(--warning))]">Couldn't refresh weight history</span>}
         {goalWeight && (
           <span className="flex items-center gap-1 text-soft">
             <Target size={12} style={{ color: 'rgb(var(--accent))' }} />

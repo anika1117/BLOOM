@@ -40,12 +40,12 @@ export function EmptyState({ emoji = '🌷', title, desc, action, className, ill
 }
 
 // Friendly error state
-export function ErrorState({ onRetry }: { onRetry?: () => void }) {
+export function ErrorState({ onRetry, message }: { onRetry?: () => void; message?: string }) {
   return (
     <div className="flex flex-col items-center justify-center text-center py-12 px-6 animate-fade-up">
       <div className="text-5xl mb-3 animate-float" aria-hidden>🌷</div>
       <h3 className="font-display text-lg font-semibold">We couldn't load this right now</h3>
-      <p className="text-sm text-soft mt-2 max-w-xs">Please try again in a moment.</p>
+      <p className="text-sm text-soft mt-2 max-w-xs">{message ?? 'Please try again in a moment.'}</p>
       {onRetry && (
         <button onClick={onRetry} className="mt-4 chip btn-press">Try again</button>
       )}

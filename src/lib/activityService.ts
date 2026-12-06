@@ -1,6 +1,7 @@
 import { supabase } from './supabase';
 import type { DailyLog } from './types';
 import { todayISO } from './utils';
+import { recalculateDailyLogHealthScore } from './api';
 import type { ActivityType, Intensity, Pace } from './activityEngine';
 
 // One row per activity session. Daily totals on daily_logs are recomputed from
@@ -30,6 +31,8 @@ export interface ActivitySession {
 }
 
 export type NewSession = Omit<ActivitySession, 'id' | 'user_id' | 'log_date' | 'created_at' | 'updated_at'>;
+
+const recomputationQueues = new Map<string, Promise<DailyLog | null>>();
 
 export async function fetchSessionsForDate(userId: string, date: string): Promise<ActivitySession[]> {
   const { data, error } = await supabase
@@ -73,10 +76,14 @@ export async function addSessionAndRecompute(
   userId: string,
   session: NewSession,
   date: string = todayISO(),
+  sessionId: string = globalThis.crypto.randomUUID(),
 ): Promise<DailyLog | null> {
   const { error } = await supabase
     .from('activity_sessions')
-    .insert({ user_id: userId, ...session, log_date: date });
+    .upsert(
+      { id: sessionId, user_id: userId, ...session, log_date: date },
+      { onConflict: 'id' },
+    );
   if (error) throw error;
   return recomputeDailyLog(userId, date);
 }
@@ -84,42 +91,73 @@ export async function addSessionAndRecompute(
 // Recompute the daily_logs aggregate for a date from the day's sessions.
 // Called after every insert, update or delete so totals can never drift.
 export async function recomputeDailyLog(userId: string, date: string): Promise<DailyLog | null> {
-  const sessions = await fetchSessionsForDate(userId, date);
-  const totals = aggregateSessions(sessions);
-
-  const existing = await supabase
-    .from('daily_logs')
-    .select('id')
-    .eq('user_id', userId)
-    .eq('log_date', date)
-    .maybeSingle();
-
-  const patch = {
-    steps: totals.steps,
-    walking_minutes: totals.walkingMinutes,
-    strength_minutes: totals.strengthMinutes,
-    activity_minutes: totals.otherMinutes,
-    calories_burned: totals.calories,
+  const key = `${userId}:${date}`;
+  const execute = async () => {
+    const previous = recomputationQueues.get(key) ?? Promise.resolve(null);
+    const current = previous.catch(() => null).then(() => recomputeDailyLogNow(userId, date));
+    recomputationQueues.set(key, current);
+    try {
+      return await current;
+    } finally {
+      if (recomputationQueues.get(key) === current) recomputationQueues.delete(key);
+    }
   };
 
-  if (existing.data?.id) {
-    const { data, error } = await supabase
-      .from('daily_logs')
-      .update({ ...patch, updated_at: new Date().toISOString() })
-      .eq('id', existing.data.id)
-      .select()
-      .maybeSingle();
-    if (error) throw error;
-    return data as DailyLog | null;
+  // Web Locks also serialize recomputations across tabs on this origin. The
+  // in-memory queue remains the fallback for browsers without LockManager.
+  if (typeof navigator !== 'undefined' && navigator.locks) {
+    return navigator.locks.request(`bloom-activity:${key}`, execute);
   }
-  if (totals.isEmpty) return null; // nothing logged that day; don't create a row
-  const { data, error } = await supabase
-    .from('daily_logs')
-    .insert({ user_id: userId, log_date: date, ...patch })
-    .select()
-    .maybeSingle();
-  if (error) throw error;
-  return data as DailyLog | null;
+  return execute();
+}
+
+async function recomputeDailyLogNow(userId: string, date: string): Promise<DailyLog | null> {
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const sessions = await fetchSessionsForDate(userId, date);
+    const totals = aggregateSessions(sessions);
+
+    const { data: existing, error: fetchError } = await supabase
+      .from('daily_logs')
+      .select('*')
+      .eq('user_id', userId)
+      .eq('log_date', date)
+      .maybeSingle();
+    if (fetchError) throw fetchError;
+    if (totals.isEmpty && !existing) return null; // nothing logged that day; don't create a row
+
+    const { error } = await supabase
+      .from('daily_logs')
+      .upsert(
+        {
+          user_id: userId,
+          log_date: date,
+          steps: totals.steps,
+          walking_minutes: totals.walkingMinutes,
+          strength_minutes: totals.strengthMinutes,
+          activity_minutes: totals.otherMinutes,
+          calories_burned: totals.calories,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'user_id,log_date' },
+      );
+    if (error) throw error;
+
+    // If another tab/device changed sessions while this aggregate was in
+    // flight, don't return its stale totals. Retry from the latest session set.
+    const latestTotals = aggregateSessions(await fetchSessionsForDate(userId, date));
+    const totalsMatch = latestTotals.steps === totals.steps
+      && latestTotals.walkingMinutes === totals.walkingMinutes
+      && latestTotals.strengthMinutes === totals.strengthMinutes
+      && latestTotals.otherMinutes === totals.otherMinutes
+      && latestTotals.calories === totals.calories;
+    if (!totalsMatch) continue;
+
+    const updated = await recalculateDailyLogHealthScore(userId, date);
+    if (!updated) throw new Error('The activity totals were saved, but the daily log disappeared before its health score could be refreshed.');
+    return updated;
+  }
+
+  throw new Error('Activity changed repeatedly while its daily totals were being recomputed. Please retry.');
 }
 
 export interface ActivityTotals {

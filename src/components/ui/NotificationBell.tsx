@@ -1,13 +1,11 @@
 import { useEffect, useState, useRef } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import { useNav } from '@/context/NavContext';
-import { fetchNotifications, markAllNotificationsRead } from '@/lib/notifications';
+import { fetchNotifications, markAllNotificationsRead, addNotification, hasNotificationToday } from '@/lib/notifications';
 import { generateSmartNotification, type SmartNotification } from '@/lib/personalization';
-import { addNotification, hasNotificationToday } from '@/lib/notifications';
 import { fetchDailyLog } from '@/lib/api';
 import { formatRelative } from '@/lib/utils';
 import { Bell, X } from 'lucide-react';
-import { cn } from '@/lib/cn';
 
 export function NotificationBell() {
   const { user, profile } = useAuth();
@@ -15,39 +13,49 @@ export function NotificationBell() {
   const [notifications, setNotifications] = useState<import('@/lib/types').Notification[]>([]);
   const [open, setOpen] = useState(false);
   const [unread, setUnread] = useState(0);
+  const [loadError, setLoadError] = useState(false);
   const popRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!user) return;
     (async () => {
-      const notifs = await fetchNotifications(user.id);
-      setNotifications(notifs);
-      setUnread(notifs.filter((n) => !n.read).length);
+      try {
+        setLoadError(false);
+        const notifs = await fetchNotifications(user.id);
+        setNotifications(notifs);
+        setUnread(notifs.filter((n) => !n.read).length);
+      } catch (e) {
+        console.error('fetchNotifications error', e);
+        setLoadError(true);
+      }
     })();
   }, [user]);
 
   // Generate smart notification on mount + hourly check
   useEffect(() => {
     if (!user || !profile) return;
-    let interval: ReturnType<typeof setInterval>;
 
     async function checkAndNotify() {
-      const hour = new Date().getHours();
-      const todayLog = await fetchDailyLog(user!.id);
-      const smart: SmartNotification | null = generateSmartNotification(profile, todayLog, hour);
-      if (smart && !(await hasNotificationToday(user!.id, smart.category))) {
-        await addNotification(user!.id, {
-          title: smart.title, body: smart.body,
-          category: smart.category, icon: smart.icon, actionRoute: smart.actionRoute,
-        });
-        const notifs = await fetchNotifications(user!.id);
-        setNotifications(notifs);
-        setUnread(notifs.filter((n) => !n.read).length);
+      try {
+        const hour = new Date().getHours();
+        const todayLog = await fetchDailyLog(user!.id);
+        const smart: SmartNotification | null = generateSmartNotification(profile, todayLog, hour);
+        if (smart && !(await hasNotificationToday(user!.id, smart.category))) {
+          await addNotification(user!.id, {
+            title: smart.title, body: smart.body,
+            category: smart.category, icon: smart.icon, actionRoute: smart.actionRoute,
+          });
+          const notifs = await fetchNotifications(user!.id);
+          setNotifications(notifs);
+          setUnread(notifs.filter((n) => !n.read).length);
+        }
+      } catch (e) {
+        console.error('smart notification check error', e);
       }
     }
 
     checkAndNotify();
-    interval = setInterval(checkAndNotify, 60 * 60 * 1000); // hourly
+    const interval = setInterval(checkAndNotify, 60 * 60 * 1000); // hourly
     return () => clearInterval(interval);
   }, [user, profile]);
 
@@ -62,10 +70,15 @@ export function NotificationBell() {
   }, [open]);
 
   async function handleOpen() {
-    setOpen((o) => !o);
-    if (!open && unread > 0 && user) {
-      await markAllNotificationsRead(user.id);
-      setUnread(0);
+    const nextOpen = !open;
+    setOpen(nextOpen);
+    if (nextOpen && unread > 0 && user) {
+      try {
+        await markAllNotificationsRead(user.id);
+        setUnread(0);
+      } catch (e) {
+        console.error('markAllNotificationsRead error', e);
+      }
     }
   }
 
@@ -90,7 +103,11 @@ export function NotificationBell() {
             <button onClick={() => setOpen(false)} aria-label="Close" className="tap-target grid place-items-center h-7 w-7 rounded-lg hover:bg-[rgb(var(--bg-soft))]"><X size={14} /></button>
           </div>
           <div className="max-h-96 overflow-y-auto">
-            {notifications.length === 0 ? (
+            {loadError ? (
+              <div className="px-4 py-8 text-center">
+                <p className="text-sm text-soft">We couldn't load notifications right now.</p>
+              </div>
+            ) : notifications.length === 0 ? (
               <div className="px-4 py-8 text-center">
                 <span className="text-3xl block mb-2">🌸</span>
                 <p className="text-sm text-soft">No notifications yet. Bloom will gently remind you when it's time.</p>

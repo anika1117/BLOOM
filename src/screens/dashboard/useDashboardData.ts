@@ -1,5 +1,6 @@
 import { useEffect, useState, useCallback } from 'react';
 import { useAuth } from '@/context/AuthContext';
+import { useToast } from '@/components/ui/Toast';
 import { TARGETS } from '@/lib/constants';
 import type { DailyLog, SymptomLog, PeriodCycle, Medication, MedicationCheck, Achievement, ChallengeProgress } from '@/lib/types';
 import {
@@ -8,7 +9,7 @@ import {
   fetchChallengeProgress, setChallengeDone, fetchChallengeCount,
   fetchAchievements, unlockAchievement, bumpStreak,
 } from '@/lib/api';
-import { todayISO } from '@/lib/utils';
+import { todayISO, totalActivityMinutes } from '@/lib/utils';
 
 export interface DashboardData {
   todayLog: DailyLog | null;
@@ -22,16 +23,18 @@ export interface DashboardData {
   challengeCount: number;
   streak: number;
   loading: boolean;
+  error: string | null;
   refresh: () => Promise<void>;
   // mutators
-  updateLog: (patch: Partial<DailyLog>, date?: string) => Promise<void>;
-  updateSymptoms: (symptoms: Record<string, number>, notes?: string, date?: string) => Promise<void>;
-  toggleMed: (medId: string, taken: boolean, date?: string) => Promise<void>;
-  markChallenge: (challengeId: string, completed: boolean, date?: string) => Promise<void>;
+  updateLog: (patch: Partial<DailyLog>, date?: string) => Promise<boolean>;
+  updateSymptoms: (symptoms: Record<string, number>, notes?: string, date?: string) => Promise<boolean>;
+  toggleMed: (medId: string, taken: boolean, date?: string) => Promise<boolean>;
+  markChallenge: (challengeId: string, completed: boolean, date?: string) => Promise<boolean>;
 }
 
 export function useDashboardData(): DashboardData {
   const { user, profile, refreshProfile } = useAuth();
+  const { toast } = useToast();
   const [todayLog, setTodayLog] = useState<DailyLog | null>(null);
   const [symptomLog, setSymptomLog] = useState<SymptomLog | null>(null);
   const [cycles, setCycles] = useState<PeriodCycle[]>([]);
@@ -43,10 +46,12 @@ export function useDashboardData(): DashboardData {
   const [challengeCount, setChallengeCount] = useState(0);
   const [streak, setStreak] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     if (!user) return;
     setLoading(true);
+    setError(null);
     try {
       const [log, symptoms, cyc, meds, checks, recent, ach, ch, chCount] = await Promise.all([
         fetchDailyLog(user.id),
@@ -77,6 +82,7 @@ export function useDashboardData(): DashboardData {
       }
     } catch (e) {
       console.error('dashboard load error', e);
+      setError(e instanceof Error ? e.message : 'Could not load dashboard data.');
     } finally {
       setLoading(false);
     }
@@ -85,57 +91,93 @@ export function useDashboardData(): DashboardData {
   useEffect(() => { refresh(); }, [refresh]);
 
   const updateLog = useCallback(async (patch: Partial<DailyLog>, date = todayISO()) => {
-    if (!user) return;
-    const updated = await upsertDailyLog(user.id, date, patch);
-    setTodayLog(updated);
-    if (date === todayISO()) {
+    if (!user) return false;
+    try {
+      const updated = await upsertDailyLog(user.id, date, patch);
+      if (!updated) throw new Error('The daily log was not returned after saving.');
+      if (date === todayISO()) setTodayLog(updated);
       setRecentLogs((prev) => {
         const without = prev.filter((l) => l.log_date !== date);
-        return [updated as DailyLog, ...without].slice(0, 7);
+        return [updated, ...without].sort((a, b) => b.log_date.localeCompare(a.log_date)).slice(0, 7);
       });
+      return true;
+    } catch (e) {
+      console.error('dashboard daily-log save error', e);
+      toast('Could not save that daily log update. Please try again.', 'error');
+      return false;
     }
-  }, [user]);
+  }, [toast, user]);
 
   const updateSymptoms = useCallback(async (symptoms: Record<string, number>, notes?: string, date = todayISO()) => {
-    if (!user) return;
-    const updated = await upsertSymptomLog(user.id, date, symptoms, notes);
-    setSymptomLog(updated);
-  }, [user]);
+    if (!user) return false;
+    try {
+      const updated = await upsertSymptomLog(user.id, date, symptoms, notes);
+      if (!updated) throw new Error('The symptom log was not returned after saving.');
+      if (date === todayISO()) setSymptomLog(updated);
+      return true;
+    } catch (e) {
+      console.error('dashboard symptom save error', e);
+      toast('Could not save your symptoms. Please try again.', 'error');
+      return false;
+    }
+  }, [toast, user]);
 
   const toggleMed = useCallback(async (medId: string, taken: boolean, date = todayISO()) => {
-    if (!user) return;
-    await toggleMedCheck(user.id, medId, date, taken);
-    setMedChecks((prev) => {
-      const idx = prev.findIndex((c) => c.medication_id === medId && c.check_date === date);
-      if (idx >= 0) {
-        const copy = [...prev];
-        copy[idx] = { ...copy[idx], taken, taken_at: taken ? new Date().toISOString() : null };
-        return copy;
-      }
-      return [...prev, {
-        id: 'tmp-' + medId, user_id: user.id, medication_id: medId, check_date: date,
-        taken, taken_at: taken ? new Date().toISOString() : null, created_at: new Date().toISOString(),
-      }];
-    });
-  }, [user]);
+    if (!user) return false;
+    try {
+      await toggleMedCheck(user.id, medId, date, taken);
+      setMedChecks((prev) => {
+        const idx = prev.findIndex((c) => c.medication_id === medId && c.check_date === date);
+        if (idx >= 0) {
+          const copy = [...prev];
+          copy[idx] = { ...copy[idx], taken, taken_at: taken ? new Date().toISOString() : null };
+          return copy;
+        }
+        return [...prev, {
+          id: 'tmp-' + medId, user_id: user.id, medication_id: medId, check_date: date,
+          taken, taken_at: taken ? new Date().toISOString() : null, created_at: new Date().toISOString(),
+        }];
+      });
+      return true;
+    } catch (e) {
+      console.error('dashboard medication check save error', e);
+      toast('Could not update that medication check. Please try again.', 'error');
+      return false;
+    }
+  }, [toast, user]);
 
   const markChallenge = useCallback(async (challengeId: string, completed: boolean, date = todayISO()) => {
-    if (!user) return;
-    await setChallengeDone(user.id, challengeId, date, completed);
-    const newCount = completed ? challengeCount + 1 : Math.max(0, challengeCount - 1);
-    setChallengeCount(newCount);
-    setChallenge((c) => c
-      ? { ...c, completed, completed_at: completed ? new Date().toISOString() : null }
-      : { id: 'tmp', user_id: user.id, challenge_id: challengeId, challenge_date: date, completed, completed_at: completed ? new Date().toISOString() : null, created_at: new Date().toISOString() });
-    if (completed && newCount >= 10) {
-      await unlockAchievement(user.id, 'challenges_10');
-      setAchievements((a) => a.some((x) => x.achievement_id === 'challenges_10') ? a : [...a, { id: 'tmp', user_id: user.id, achievement_id: 'challenges_10', unlocked_at: new Date().toISOString() }]);
+    if (!user) return false;
+    const previousCompleted = challenge?.challenge_id === challengeId && challenge.challenge_date === date && challenge.completed;
+    try {
+      await setChallengeDone(user.id, challengeId, date, completed);
+    } catch (e) {
+      console.error('dashboard challenge save error', e);
+      toast('Could not update the daily challenge. Please try again.', 'error');
+      return false;
     }
-  }, [user, challengeCount]);
+
+    const changed = previousCompleted !== completed;
+    const newCount = changed ? Math.max(0, challengeCount + (completed ? 1 : -1)) : challengeCount;
+    setChallengeCount(newCount);
+    setChallenge((current) => current
+      ? { ...current, completed, completed_at: completed ? new Date().toISOString() : null }
+      : { id: 'tmp', user_id: user.id, challenge_id: challengeId, challenge_date: date, completed, completed_at: completed ? new Date().toISOString() : null, created_at: new Date().toISOString() });
+    if (completed && changed && newCount >= 10) {
+      try {
+        await unlockAchievement(user.id, 'challenges_10');
+        setAchievements((a) => a.some((x) => x.achievement_id === 'challenges_10') ? a : [...a, { id: 'tmp', user_id: user.id, achievement_id: 'challenges_10', unlocked_at: new Date().toISOString() }]);
+      } catch (e) {
+        console.error('dashboard challenge achievement save error', e);
+        toast('Challenge saved, but its achievement could not be updated. Please refresh.', 'error');
+      }
+    }
+    return true;
+  }, [challenge, challengeCount, toast, user]);
 
   return {
     todayLog, symptomLog, cycles, medications, medChecks, recentLogs, achievements,
-    challenge, challengeCount, streak, loading, refresh,
+    challenge, challengeCount, streak, loading, error, refresh,
     updateLog, updateSymptoms, toggleMed, markChallenge,
   };
 }
@@ -163,7 +205,7 @@ async function evaluateAchievements(
   if (hydrationDays >= 7) await tryUnlock('hydration_7');
   const sleepDays = logs.filter((l) => (l.sleep_hours ?? 0) >= TARGETS.sleep_hours).length;
   if (sleepDays >= 7) await tryUnlock('sleep_7');
-  const moveDays = logs.filter((l) => l.activity_minutes >= 30).length;
+  const moveDays = logs.filter((l) => totalActivityMinutes(l) >= 30).length;
   if (moveDays >= 7) await tryUnlock('move_7');
   const strengthDays = logs.filter((l) => l.strength_minutes > 0).length;
   if (strengthDays >= 5) await tryUnlock('strength_5');

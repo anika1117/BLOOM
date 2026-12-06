@@ -5,14 +5,14 @@ import { useToast } from '@/components/ui/Toast';
 import { useTheme } from '@/context/ThemeContext';
 import { Logo } from '@/components/ui/Logo';
 import { Button } from '@/components/ui/Button';
-import { Stepper, Segmented } from '@/components/ui/Controls';
+import { Stepper } from '@/components/ui/Controls';
 import { completeOnboarding } from '@/lib/api';
-import type { OnboardingData, DiagnosisStatus, Diet, ActivityLevel, Theme, HydrationUnit, EggPref } from '@/lib/types';
-import { DIAGNOSIS_OPTIONS, DIET_OPTIONS, ACTIVITY_LEVELS, SYMPTOMS, GOALS } from '@/lib/constants';
+import type { OnboardingData, DiagnosisStatus, Diet, ActivityLevel, Theme, HydrationUnit } from '@/lib/types';
+import { DIAGNOSIS_OPTIONS, ACTIVITY_LEVELS, SYMPTOMS, GOALS } from '@/lib/constants';
 import { EXERCISE_TYPES } from '@/lib/moduleData';
 import {
   ArrowLeft, ArrowRight, ShieldCheck, User, HeartPulse, Salad, Target,
-  Bell, Palette, Check, Lock, Info, Droplets, Dumbbell,
+  Bell, Palette, Check, Lock, Info, Droplets,
 } from 'lucide-react';
 import { cn } from '@/lib/cn';
 
@@ -242,10 +242,10 @@ function LifestyleStep({ data, update }: { data: OnboardingData; update: (p: Par
           <p className="text-sm font-semibold mb-2">Do you eat eggs?</p>
           <div className="grid grid-cols-2 gap-2">
             {[
-              { id: 'yes', label: 'Yes', emoji: '🥚' },
-              { id: 'no', label: 'No', emoji: '🚫' },
+              { id: true, label: 'Yes', emoji: '🥚' },
+              { id: false, label: 'No', emoji: '🚫' },
             ].map((e) => (
-              <button key={e.id} onClick={() => update({ eats_eggs: e.id as EggPref })} aria-pressed={data.eats_eggs === e.id}
+              <button key={String(e.id)} onClick={() => update({ eats_eggs: e.id })} aria-pressed={data.eats_eggs === e.id}
                 className={cn('chip flex flex-col items-center gap-1 py-4', data.eats_eggs === e.id && 'ring-2 ring-[rgb(var(--primary))]')}>
                 <span className="text-2xl">{e.emoji}</span>
                 <span className="text-xs">{e.label}</span>

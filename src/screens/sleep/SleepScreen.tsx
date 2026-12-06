@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, useCallback } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import { useNav } from '@/context/NavContext';
 import { useToast } from '@/components/ui/Toast';
@@ -6,11 +6,9 @@ import { fetchDailyLog, upsertDailyLog, fetchRecentLogs, fetchLogsRange } from '
 import type { DailyLog } from '@/lib/types';
 import { SLEEP_CARDS } from '@/lib/moduleData';
 import { Card } from '@/components/ui/Card';
-import { Button } from '@/components/ui/Button';
-import { Sheet } from '@/components/ui/Sheet';
-import { ProgressRing } from '@/components/ui/ProgressRing';
+import { ErrorState } from '@/components/ui/Feedback';
 import { ArrowLeft, Moon, Plus, Minus, TrendingUp, Flame, Sparkles, Sunset, Sun } from 'lucide-react';
-import { todayISO, pct, dayLabel, isoDate, addDays, dailyPick } from '@/lib/utils';
+import { todayISO, dayLabel, isoDate, addDays, dailyPick, consecutiveDayStreak } from '@/lib/utils';
 import { cn } from '@/lib/cn';
 
 const SLEEP_TARGET = 8;
@@ -24,37 +22,47 @@ export function SleepScreen() {
   const [recent, setRecent] = useState<DailyLog[]>([]);
   const [monthLogs, setMonthLogs] = useState<DailyLog[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
   const [activeTab, setActiveTab] = useState<'today' | 'trends' | 'learn'>('today');
-  const [customSheet, setCustomSheet] = useState(false);
+
+  const load = useCallback(async () => {
+    if (!user) return;
+    setLoading(true);
+    setLoadError(false);
+    try {
+      const me = new Date();
+      const ms = addDays(me, -29);
+      const [l, r, ml] = await Promise.all([
+        fetchDailyLog(user.id),
+        fetchRecentLogs(user.id, 14),
+        fetchLogsRange(user.id, isoDate(ms), isoDate(me)),
+      ]);
+      setLog(l);
+      setRecent(r);
+      setMonthLogs(ml);
+    } catch (e) {
+      console.error('sleep load error', e);
+      setLoadError(true);
+    } finally {
+      setLoading(false);
+    }
+  }, [user]);
 
   useEffect(() => {
-    if (!user) return;
-    (async () => {
-      setLoading(true);
-      const [l, r] = await Promise.all([fetchDailyLog(user.id), fetchRecentLogs(user.id, 14)]);
-      setLog(l); setRecent(r);
-      const me = new Date(); const ms = addDays(me, -29);
-      setMonthLogs(await fetchLogsRange(user.id, isoDate(ms), isoDate(me)));
-      setLoading(false);
-    })();
-  }, [user]);
+    load();
+  }, [load]);
 
   const hours = log?.sleep_hours ?? 0;
   const quality = log?.sleep_quality ?? 0;
   const bedtime = log?.bedtime ?? '';
   const wakeTime = log?.wake_time ?? '';
-  const p = pct(hours, SLEEP_TARGET);
 
   const todayCard = useMemo(() => dailyPick(SLEEP_CARDS, 'sleep'), []);
 
-  // Sleep streak: consecutive days with 7+ hours
+  // Sleep streak: consecutive local calendar days with 7+ hours
   const streak = useMemo(() => {
-    let s = hours >= 7 ? 1 : 0;
-    for (let i = 1; i < recent.length; i++) {
-      if ((recent[i].sleep_hours ?? 0) >= 7) s++; else break;
-    }
-    return s;
-  }, [recent, hours]);
+    return consecutiveDayStreak(recent, (l) => (l.sleep_hours ?? 0) >= 7, { allowTodayPending: true });
+  }, [recent]);
 
   const weekAvg = recent.slice(0, 7).length ? +(recent.slice(0, 7).reduce((a, l) => a + (l.sleep_hours ?? 0), 0) / Math.min(7, recent.length)).toFixed(1) : 0;
   const monthAvg = monthLogs.length ? +(monthLogs.reduce((a, l) => a + (l.sleep_hours ?? 0), 0) / monthLogs.length).toFixed(1) : 0;
@@ -63,9 +71,14 @@ export function SleepScreen() {
 
   async function save(patch: Partial<DailyLog>, msg?: string) {
     if (!user) return;
-    const updated = await upsertDailyLog(user.id, todayISO(), patch);
-    setLog(updated);
-    if (msg) toast(msg, 'success');
+    try {
+      const updated = await upsertDailyLog(user.id, todayISO(), patch);
+      setLog(updated);
+      if (msg) toast(msg, 'success');
+    } catch (e) {
+      console.error('sleep save error', e);
+      toast('Could not save — please try again', 'error');
+    }
   }
 
   function setHours(v: number) {
@@ -76,6 +89,17 @@ export function SleepScreen() {
   const restMsg = hours >= 7 ? 'Well rested 🌙' : hours > 0 ? `${(SLEEP_TARGET - hours).toFixed(1)}h short of 8h — be gentle` : 'Log your sleep to see insights';
 
   if (loading) return <div className="px-5 py-6 space-y-4"><div className="skeleton h-96 rounded-3xl" /></div>;
+  if (loadError) {
+    return (
+      <div className="px-5 pt-6 pb-28 max-w-2xl mx-auto">
+        <div className="flex items-center gap-3 mb-5">
+          <button onClick={back} aria-label="Back" className="tap-target rounded-full p-2 hover:bg-[rgb(var(--bg-soft))] transition"><ArrowLeft size={22} /></button>
+          <h1 className="font-display text-2xl font-semibold tracking-tight">Sleep</h1>
+        </div>
+        <ErrorState onRetry={load} />
+      </div>
+    );
+  }
 
   return (
     <div className="px-5 pt-6 pb-28 max-w-2xl mx-auto">

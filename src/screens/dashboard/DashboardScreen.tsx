@@ -2,12 +2,12 @@ import { useMemo } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import { useDashboardData } from './useDashboardData';
 import { CHALLENGES } from '@/lib/constants';
-import { dailyPick, firstName, pct } from '@/lib/utils';
+import { dailyPick, pct, totalActivityMinutes } from '@/lib/utils';
 import { personalizedGreeting } from '@/lib/personalization';
 import { useToast } from '@/components/ui/Toast';
 import { Confetti } from '@/components/ui/Confetti';
 import { useState } from 'react';
-import { SkeletonCard } from '@/components/ui/Feedback';
+import { SkeletonCard, ErrorState } from '@/components/ui/Feedback';
 import { DAILY_MOTIVATIONS } from '@/lib/moduleData';
 import { Card } from '@/components/ui/Card';
 import { Sparkles } from 'lucide-react';
@@ -21,7 +21,7 @@ import { CycleCard } from './CycleCard';
 import { MedicationCard } from './MedicationCard';
 import { AchievementsCard } from './AchievementsCard';
 import { WeeklyProgressCard } from './WeeklyProgressCard';
-import { QuoteCard, InsightCard } from './QuoteAndInsight';
+import { QuoteCard } from './QuoteAndInsight';
 import { QuickActions } from './QuickActions';
 import { WeightCard } from './WeightCard';
 
@@ -47,18 +47,21 @@ export function DashboardScreen() {
     );
   }
 
+  if (data.error && !data.todayLog && data.recentLogs.length === 0) { return <div className="px-5 py-6 max-w-2xl mx-auto"><ErrorState onRetry={data.refresh} /></div>; }
   const hydrationP = pct(data.todayLog?.hydration_glasses ?? 0, TARGETS.hydration_glasses);
 
   async function addGlass() {
     const next = (data.todayLog?.hydration_glasses ?? 0) + 1;
-    await data.updateLog({ hydration_glasses: next, hydration_ml: next * 250 });
+    const saved = await data.updateLog({ hydration_glasses: next, hydration_ml: next * 250 });
+    if (!saved) return;
     if (next === TARGETS.hydration_glasses) { setCelebrate(true); toast('Hydration goal complete — well done', 'success'); setTimeout(() => setCelebrate(false), 2800); }
     else if (next === TARGETS.hydration_glasses - 1) toast('One more glass to go', 'info');
   }
 
   async function toggleChallenge() {
     const wasDone = !!data.challenge?.completed;
-    await data.markChallenge(challenge.id, !wasDone);
+    const saved = await data.markChallenge(challenge.id, !wasDone);
+    if (!saved) return;
     if (!wasDone) { setCelebrate(true); toast('Challenge complete — beautiful work', 'success'); setTimeout(() => setCelebrate(false), 2800); }
   }
 
@@ -161,7 +164,7 @@ function focusMessage(data: ReturnType<typeof useDashboardData>): string {
   const log = data.todayLog;
   if (!log) return 'Log your first glass of water to start today bloom.';
   if ((log.hydration_glasses ?? 0) < TARGETS.hydration_glasses) return `One more glass — you are at ${log.hydration_glasses ?? 0} of ${TARGETS.hydration_glasses}.`;
-  if ((log.activity_minutes ?? 0) < 30) return 'A gentle walk would round out your day beautifully.';
+  if (totalActivityMinutes(log) < 30) return 'A gentle walk would round out your day beautifully.';
   if (!log.mood) return 'Take a breath and check in with your mood.';
   if ((log.sleep_hours ?? 0) < 7) return 'Protect an earlier bedtime tonight.';
   return 'You have nourished your body today. Rest and enjoy it.';

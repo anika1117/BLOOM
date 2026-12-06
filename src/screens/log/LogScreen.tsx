@@ -10,10 +10,9 @@ import { TARGETS, MOODS, SYMPTOMS, MODULES } from '@/lib/constants';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { ProgressRing } from '@/components/ui/ProgressRing';
+import { ErrorState } from '@/components/ui/Feedback';
 import { ArrowLeft, Plus, Minus, Check, Moon, Smile, Brain } from 'lucide-react';
 import { cn } from '@/lib/cn';
-
-type ModuleId = 'hydration' | 'protein' | 'fibre' | 'carbs' | 'fat' | 'fruit_veg' | 'activity' | 'strength' | 'sleep' | 'mood' | 'stress';
 
 export function LogScreen({ moduleId }: { moduleId: string }) {
   const { user } = useAuth();
@@ -22,29 +21,33 @@ export function LogScreen({ moduleId }: { moduleId: string }) {
   const [log, setLog] = useState<DailyLog | null>(null);
   const [symptomLog, setSymptomLog] = useState<SymptomLog | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
   const [saving, setSaving] = useState(false);
 
-  useEffect(() => {
+  const load = useCallback(async () => {
     if (!user) return;
-    (async () => {
-      setLoading(true);
+    setLoading(true);
+    setLoadError(false);
+    try {
       const [l, s] = await Promise.all([fetchDailyLog(user.id), fetchSymptomLog(user.id)]);
       setLog(l);
       setSymptomLog(s);
+    } catch (e) {
+      console.error('log load error', e);
+      setLoadError(true);
+    } finally {
       setLoading(false);
-    })();
+    }
   }, [user]);
+
+  useEffect(() => { void load(); }, [load]);
 
   const mod = MODULES.find((m) => m.id === moduleId);
 
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingSave = useRef<{ patch: Partial<DailyLog>; message?: string } | null>(null);
 
-  const debouncedSave = useCallback((patch: Partial<DailyLog>, msg?: string) => {
-    if (saveTimer.current) clearTimeout(saveTimer.current);
-    saveTimer.current = setTimeout(() => save(patch, msg), 500);
-  }, []);
-
-  async function save(patch: Partial<DailyLog>, msg?: string) {
+  const save = useCallback(async (patch: Partial<DailyLog>, msg?: string) => {
     if (!user) return;
     setSaving(true);
     try {
@@ -57,7 +60,27 @@ export function LogScreen({ moduleId }: { moduleId: string }) {
     } finally {
       setSaving(false);
     }
-  }
+  }, [toast, user]);
+
+  const debouncedSave = useCallback((patch: Partial<DailyLog>, msg?: string) => {
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    pendingSave.current = { patch, message: msg };
+    saveTimer.current = setTimeout(() => {
+      saveTimer.current = null;
+      const pending = pendingSave.current;
+      pendingSave.current = null;
+      if (pending) void save(pending.patch, pending.message);
+    }, 500);
+  }, [save]);
+
+  useEffect(() => () => {
+    if (!saveTimer.current) return;
+    clearTimeout(saveTimer.current);
+    saveTimer.current = null;
+    const pending = pendingSave.current;
+    pendingSave.current = null;
+    if (pending) void save(pending.patch, pending.message);
+  }, [save]);
 
   async function saveSymptoms(symptoms: Record<string, number>, notes?: string) {
     if (!user) return;
@@ -79,6 +102,18 @@ export function LogScreen({ moduleId }: { moduleId: string }) {
       <div className="px-5 py-6 space-y-4">
         <div className="skeleton h-12 w-32 rounded-2xl" />
         <div className="skeleton h-64 rounded-3xl" />
+      </div>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <div className="px-5 pt-6 pb-28 max-w-2xl mx-auto">
+        <div className="flex items-center gap-3 mb-5">
+          <button onClick={back} aria-label="Back" className="tap-target rounded-full p-2 hover:bg-[rgb(var(--bg-soft))] transition"><ArrowLeft size={22} /></button>
+          <h1 className="font-display text-2xl font-semibold tracking-tight">Daily log</h1>
+        </div>
+        <ErrorState onRetry={() => void load()} message="We couldn't load your daily log and symptoms. Check your connection and try again." />
       </div>
     );
   }
@@ -111,9 +146,9 @@ export function LogScreen({ moduleId }: { moduleId: string }) {
         {moduleId === 'fruit_veg' && <NutritionEditor field="fruit_veg_servings" label="Fruit & veg" emoji="🍎" log={log} target={TARGETS.fruit_veg_servings} unit="servings" color="#4fc397" tip="Aim for a rainbow — three colours per plate." saving={saving} onSave={debouncedSave} />}
         {moduleId === 'activity' && <MovementSummary />}
         {moduleId === 'strength' && <MovementSummary />}
-        {moduleId === 'sleep' && <SleepEditor log={log} saving={saving} onSave={debouncedSave} />}
-        {moduleId === 'mood' && <MoodEditor log={log} saving={saving} onSave={debouncedSave} />}
-        {moduleId === 'stress' && <StressEditor log={log} saving={saving} onSave={debouncedSave} />}
+        {moduleId === 'sleep' && <SleepEditor log={log} onSave={debouncedSave} />}
+        {moduleId === 'mood' && <MoodEditor log={log} onSave={debouncedSave} />}
+        {moduleId === 'stress' && <StressEditor log={log} onSave={debouncedSave} />}
       </div>
 
       <SymptomSection symptomLog={symptomLog} saving={saving} onSave={saveSymptoms} />
@@ -233,11 +268,25 @@ function MovementSummary() {
   const { user } = useAuth();
   const { navigate } = useNav();
   const [totals, setTotals] = useState<{ steps: number; walkingMinutes: number; strengthMinutes: number; otherMinutes: number; calories: number } | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
 
-  useEffect(() => {
+  const load = useCallback(async () => {
     if (!user) return;
-    fetchSessionsForDate(user.id, todayISO()).then((s) => setTotals(aggregateSessions(s)));
+    setLoading(true);
+    setLoadError(false);
+    try {
+      const sessions = await fetchSessionsForDate(user.id, todayISO());
+      setTotals(aggregateSessions(sessions));
+    } catch (e) {
+      console.error('movement summary load error', e);
+      setLoadError(true);
+    } finally {
+      setLoading(false);
+    }
   }, [user]);
+
+  useEffect(() => { void load(); }, [load]);
 
   const target = TARGETS.activity_minutes;
   const mins = (totals?.walkingMinutes ?? 0) + (totals?.strengthMinutes ?? 0) + (totals?.otherMinutes ?? 0);
@@ -254,11 +303,17 @@ function MovementSummary() {
           <p className="text-sm text-soft">Target {target} min</p>
         </div>
       </div>
-      <p className="text-sm text-soft text-center">
-        {mins > 0
-          ? `Today so far: ${(totals?.steps ?? 0).toLocaleString()} steps, ${totals?.walkingMinutes ?? 0} min walking, ${totals?.strengthMinutes ?? 0} min strength${(totals?.otherMinutes ?? 0) > 0 ? `, ${totals?.otherMinutes} min other activity` : ''}.`
-          : 'No activity logged yet today.'}
-      </p>
+      {loading ? (
+        <p className="text-sm text-soft text-center">Loading today's activity…</p>
+      ) : loadError ? (
+        <ErrorState onRetry={() => void load()} message="We couldn't load today's movement summary. Check your connection and try again." />
+      ) : (
+        <p className="text-sm text-soft text-center">
+          {mins > 0
+            ? `Today so far: ${(totals?.steps ?? 0).toLocaleString()} steps, ${totals?.walkingMinutes ?? 0} min walking, ${totals?.strengthMinutes ?? 0} min strength${(totals?.otherMinutes ?? 0) > 0 ? `, ${totals?.otherMinutes} min other activity` : ''}.`
+            : 'No activity logged yet today.'}
+        </p>
+      )}
       <Button fullWidth className="mt-4" onClick={() => navigate('/activity')}>
         <Plus size={18} /> Log an activity
       </Button>
@@ -268,7 +323,7 @@ function MovementSummary() {
 }
 
 // ---------- Sleep ----------
-function SleepEditor({ log, saving, onSave }: { log: DailyLog | null; saving: boolean; onSave: (p: Partial<DailyLog>, msg?: string) => void }) {
+function SleepEditor({ log, onSave }: { log: DailyLog | null; onSave: (p: Partial<DailyLog>, msg?: string) => void }) {
   const hours = log?.sleep_hours ?? 0;
   const quality = log?.sleep_quality ?? 0;
   const target = TARGETS.sleep_hours;
@@ -302,7 +357,7 @@ function SleepEditor({ log, saving, onSave }: { log: DailyLog | null; saving: bo
 }
 
 // ---------- Mood ----------
-function MoodEditor({ log, saving, onSave }: { log: DailyLog | null; saving: boolean; onSave: (p: Partial<DailyLog>, msg?: string) => void }) {
+function MoodEditor({ log, onSave }: { log: DailyLog | null; onSave: (p: Partial<DailyLog>, msg?: string) => void }) {
   const mood = log?.mood;
   const note = log?.mood_note ?? '';
   return (
@@ -328,7 +383,7 @@ function MoodEditor({ log, saving, onSave }: { log: DailyLog | null; saving: boo
 }
 
 // ---------- Stress ----------
-function StressEditor({ log, saving, onSave }: { log: DailyLog | null; saving: boolean; onSave: (p: Partial<DailyLog>, msg?: string) => void }) {
+function StressEditor({ log, onSave }: { log: DailyLog | null; onSave: (p: Partial<DailyLog>, msg?: string) => void }) {
   const level = log?.stress_level ?? 0;
   const labels = ['Calm', 'Easy', 'Mild', 'Moderate', 'High', 'Overwhelmed'];
   return (

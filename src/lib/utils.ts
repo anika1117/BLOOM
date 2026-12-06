@@ -70,6 +70,12 @@ export function shortDate(dateISO: string): string {
   return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
+// Total movement duration across walking, strength, and other activity sessions
+export function totalActivityMinutes(log: Partial<DailyLog> | null | undefined): number {
+  if (!log) return 0;
+  return (log.walking_minutes ?? 0) + (log.strength_minutes ?? 0) + (log.activity_minutes ?? 0);
+}
+
 // Compute an overall wellness score (0–100) from a daily log
 export function computeHealthScore(log: Partial<DailyLog> | null): number {
   if (!log) return 0;
@@ -85,7 +91,7 @@ export function computeHealthScore(log: Partial<DailyLog> | null): number {
   // Movement: either walking OR strength satisfies the daily target (not both required)
   const walkingScore = clamp((log.steps ?? 0) / TARGETS.steps, 0, 1);
   const strengthScore = clamp((log.strength_minutes ?? 0) / TARGETS.strength_minutes, 0, 1);
-  const activityScore = clamp((log.activity_minutes ?? 0) / TARGETS.activity_minutes, 0, 1);
+  const activityScore = clamp(totalActivityMinutes(log) / TARGETS.activity_minutes, 0, 1);
   parts.push(Math.max(walkingScore, strengthScore, activityScore));
   // mood bonus
   const moodScore = log.mood ? { happy: 1, calm: 0.9, motivated: 0.85, neutral: 0.6, sad: 0.4, anxious: 0.35, angry: 0.3, stressed: 0.25 }[log.mood] ?? 0.5 : 0;
@@ -178,13 +184,45 @@ export function phaseFor(cycleDay: number | null, cycleLength = 28): { name: str
 
 export function avgCycleLength(cycles: { start_date: string }[]): number | null {
   if (cycles.length < 2) return null;
+  const sorted = [...cycles].sort((a, b) => a.start_date.localeCompare(b.start_date));
   const lengths: number[] = [];
-  for (let i = 0; i < cycles.length - 1; i++) {
-    const len = daysBetween(cycles[i].start_date, cycles[i + 1].start_date);
+  for (let i = 0; i < sorted.length - 1; i++) {
+    const len = daysBetween(sorted[i].start_date, sorted[i + 1].start_date);
     if (len > 0) lengths.push(len);
   }
   if (!lengths.length) return null;
   return Math.round(lengths.reduce((a, b) => a + b, 0) / lengths.length);
+}
+
+/**
+ * Count consecutive local calendar days matching `predicate` backwards from today.
+ * If `allowTodayPending` is true, an incomplete today entry does not break an ongoing streak from yesterday.
+ */
+export function consecutiveDayStreak(
+  logs: DailyLog[],
+  predicate: (log: DailyLog) => boolean,
+  options?: { allowTodayPending?: boolean; maxDays?: number },
+): number {
+  const allowTodayPending = options?.allowTodayPending ?? false;
+  const maxDays = options?.maxDays ?? Math.max(logs.length + 1, 31);
+  const byDate = new Map<string, DailyLog>();
+  for (const log of logs) {
+    byDate.set(log.log_date, log);
+  }
+  const now = new Date();
+  let streak = 0;
+  for (let i = 0; i < maxDays; i++) {
+    const key = isoDate(addDays(now, -i));
+    const entry = byDate.get(key);
+    if (entry && predicate(entry)) {
+      streak++;
+    } else if (i === 0 && allowTodayPending) {
+      continue;
+    } else {
+      break;
+    }
+  }
+  return streak;
 }
 
 export function formatRelative(iso: string): string {

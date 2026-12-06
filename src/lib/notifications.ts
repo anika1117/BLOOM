@@ -1,15 +1,15 @@
 import { supabase } from './supabase';
 import type { Notification } from './types';
-import { todayISO } from './utils';
 
 // ----- Notifications
 export async function fetchNotifications(userId: string): Promise<Notification[]> {
-  const { data } = await supabase
+  const { data, error } = await supabase
     .from('notifications')
     .select('*')
     .eq('user_id', userId)
     .order('created_at', { ascending: false })
     .limit(30);
+  if (error) throw error;
   return (data ?? []) as Notification[];
 }
 
@@ -44,13 +44,18 @@ export async function addNotification(userId: string, n: { title: string; body: 
   if (error) throw error;
 }
 
-// Avoid duplicate notifications within the same day
+// Avoid duplicate notifications within the same local calendar day
 export async function hasNotificationToday(userId: string, category: string): Promise<boolean> {
-  const { count } = await supabase
+  const now = new Date();
+  const localStart = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+  const localEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0, 0);
+  const { count, error } = await supabase
     .from('notifications')
     .select('id', { count: 'exact', head: true })
     .eq('user_id', userId)
     .eq('category', category)
-    .gte('created_at', todayISO());
+    .gte('created_at', localStart.toISOString())
+    .lt('created_at', localEnd.toISOString());
+  if (error) throw error;
   return (count ?? 0) > 0;
 }

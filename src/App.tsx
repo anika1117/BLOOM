@@ -3,6 +3,9 @@ import { AuthProvider, useAuth } from '@/context/AuthContext';
 import { ThemeProvider } from '@/context/ThemeContext';
 import { NavProvider, useNav } from '@/context/NavContext';
 import { ToastProvider } from '@/components/ui/Toast';
+import { supabaseConfigError } from '@/lib/supabase';
+import { Button } from '@/components/ui/Button';
+import { Logo } from '@/components/ui/Logo';
 
 import { SplashScreen } from '@/screens/auth/SplashScreen';
 import { useNotificationScheduler } from '@/lib/useNotificationScheduler';
@@ -42,14 +45,86 @@ function Fallback() {
   );
 }
 
+function ConfigErrorScreen({ message }: { message: string }) {
+  return (
+    <div className="min-h-screen gradient-sky flex flex-col items-center justify-center px-6 text-center">
+      <Logo size={40} withWordmark />
+      <div className="card p-6 mt-6 max-w-md w-full space-y-3">
+        <div className="text-4xl">⚙️</div>
+        <h1 className="font-display text-xl font-semibold">Configuration needed</h1>
+        <p className="text-sm text-soft">{message}</p>
+      </div>
+    </div>
+  );
+}
+
+function ProfileUnavailableScreen({
+  missing,
+  error,
+  onRetry,
+  onCreateProfile,
+  onSignOut,
+}: {
+  missing: boolean;
+  error: string | null;
+  onRetry: () => void;
+  onCreateProfile: () => void;
+  onSignOut: () => void;
+}) {
+  return (
+    <div className="min-h-screen gradient-sky flex flex-col items-center justify-center px-6 text-center">
+      <Logo size={36} withWordmark />
+      <div className="card p-6 mt-6 max-w-md w-full space-y-4">
+        <div className="text-4xl">🌷</div>
+        <h1 className="font-display text-xl font-semibold">
+          {missing ? 'Let’s set up your profile' : 'We couldn’t load your profile'}
+        </h1>
+        <p className="text-sm text-soft">
+          {missing
+            ? 'Your account doesn’t have a wellness profile yet. Create it now to continue.'
+            : error || 'Please check your connection and try again.'}
+        </p>
+        <div className="space-y-2.5 pt-1">
+          {missing && (
+            <Button fullWidth onClick={onCreateProfile}>
+              Create profile
+            </Button>
+          )}
+          <Button variant={missing ? 'ghost' : 'primary'} fullWidth onClick={onRetry}>
+            Try again
+          </Button>
+          <Button variant="ghost" fullWidth onClick={onSignOut}>
+            Sign out
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function Router() {
   const { route } = useNav();
-  const { session, profile, loading } = useAuth();
+  const {
+    session,
+    profile,
+    loading,
+    profileLoading,
+    profileError,
+    passwordRecovery,
+    refreshProfile,
+    createMissingProfile,
+    signOut,
+  } = useAuth();
 
   useNotificationScheduler();
 
-  // Splash on initial load
-  if (loading && !session) return <SplashScreen />;
+  // Splash on initial auth check
+  if (loading) return <SplashScreen />;
+
+  // Active password recovery flow takes priority over onboarding/app shell
+  if (passwordRecovery && session) {
+    return <AuthScreen />;
+  }
 
   // Unauthenticated
   if (!session) {
@@ -58,8 +133,29 @@ function Router() {
     return <WelcomeScreen />;
   }
 
+  // Never render authenticated app shell before profile loads successfully
+  if (profileLoading && !profile) {
+    return (
+      <div className="min-h-screen gradient-sky flex flex-col justify-center">
+        <Fallback />
+      </div>
+    );
+  }
+
+  if (!profile) {
+    return (
+      <ProfileUnavailableScreen
+        missing={!profileError}
+        error={profileError}
+        onRetry={refreshProfile}
+        onCreateProfile={createMissingProfile}
+        onSignOut={signOut}
+      />
+    );
+  }
+
   // Authenticated but onboarding not complete
-  if (profile && !profile.onboarding_completed) {
+  if (!profile.onboarding_completed) {
     return <OnboardingScreen />;
   }
 
@@ -105,6 +201,14 @@ function Router() {
 }
 
 export default function App() {
+  if (supabaseConfigError) {
+    return (
+      <ThemeProvider>
+        <ConfigErrorScreen message={supabaseConfigError} />
+      </ThemeProvider>
+    );
+  }
+
   return (
     <ThemeProvider>
       <AuthProvider>

@@ -1,16 +1,16 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import { useNav } from '@/context/NavContext';
 import { useTheme } from '@/context/ThemeContext';
 import { useToast } from '@/components/ui/Toast';
 import { updateProfile, logWeight } from '@/lib/api';
-import type { Theme, Profile, ReminderFrequency, Diet, EggPref } from '@/lib/types';
+import type { Theme, Profile, ReminderFrequency, Diet } from '@/lib/types';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Sheet } from '@/components/ui/Sheet';
 import { Segmented } from '@/components/ui/Controls';
 import {
-  ArrowLeft, User, Palette, Eye, Bell, Shield, HelpCircle, MessageSquare,
+  ArrowLeft, Eye, Bell, Shield, HelpCircle, MessageSquare,
   Info, Moon, Sun, Type, Zap, LogOut, ChevronRight, Check, Search, Lock, Utensils,
 } from 'lucide-react';
 import { cn } from '@/lib/cn';
@@ -68,8 +68,8 @@ export function SettingsScreen() {
             title="Diet & eggs"
             desc={
               profile?.diet === 'non_vegetarian'
-                ? `Non-vegetarian · ${profile?.eats_eggs === 'yes' ? 'eats eggs' : 'no eggs'}`
-                : `Vegetarian · ${profile?.eats_eggs === 'yes' ? 'eats eggs' : 'no eggs'}`
+                ? `Non-vegetarian · ${profile?.eats_eggs === true ? 'eats eggs' : 'no eggs'}`
+                : `${profile?.diet === 'vegan' ? 'Vegan' : 'Vegetarian'} · ${profile?.eats_eggs === true ? 'eats eggs' : 'no eggs'}`
             }
             chevron
           />
@@ -106,9 +106,9 @@ export function SettingsScreen() {
 
       <p className="text-center text-xs text-faint mt-6">Bloom v1.0 · Made with care 🌸</p>
 
-      {sheet === 'profile' && <ProfileSheet profile={profile} onClose={() => setSheet(null)} onSave={async (p) => { if (user) { const updates: Record<string, unknown> = { ...p }; if (p.weight_kg != null && p.weight_kg !== profile?.weight_kg) { await logWeight(user.id, p.weight_kg); if (!profile?.starting_weight_kg) updates.starting_weight_kg = p.weight_kg; } await updateProfile(user.id, updates); await refreshProfile(); toast('Profile updated', 'success'); setSheet(null); } }} />}
-      {sheet === 'notifications' && <NotificationsSheet profile={profile} onClose={() => setSheet(null)} onSave={async (prefs, enabled, freq) => { if (user) { await updateProfile(user.id, { notification_prefs: prefs, reminders_enabled: enabled, reminder_frequency: freq }); await refreshProfile(); toast('Preferences saved', 'success'); setSheet(null); } }} />}
-      {sheet === 'diet' && <DietSheet profile={profile} onClose={() => setSheet(null)} onSave={async (d, eggs) => { if (user) { await updateProfile(user.id, { diet: d, eats_eggs: eggs }); await refreshProfile(); toast('Food preferences saved — your recipes and suggestions will reflect this', 'success'); setSheet(null); } }} />}
+      {sheet === 'profile' && <ProfileSheet profile={profile} onClose={() => setSheet(null)} onSave={async (p) => { if (!user) return; try { const updates: Record<string, unknown> = { ...p }; if (p.weight_kg != null && p.weight_kg !== profile?.weight_kg) { await logWeight(user.id, p.weight_kg); if (!profile?.starting_weight_kg) updates.starting_weight_kg = p.weight_kg; } await updateProfile(user.id, updates); await refreshProfile(); toast('Profile updated', 'success'); setSheet(null); } catch (e) { console.error(e); toast('Could not save profile — please try again', 'error'); } }} />}
+      {sheet === 'notifications' && <NotificationsSheet profile={profile} onClose={() => setSheet(null)} onSave={async (prefs, enabled, freq) => { if (!user) return; try { await updateProfile(user.id, { notification_prefs: prefs, reminders_enabled: enabled, reminder_frequency: freq }); await refreshProfile(); toast('Preferences saved', 'success'); setSheet(null); } catch (e) { console.error(e); toast('Could not save preferences — please try again', 'error'); } }} />}
+      {sheet === 'diet' && <DietSheet profile={profile} onClose={() => setSheet(null)} onSave={async (d, eggs) => { if (!user) return; try { await updateProfile(user.id, { diet: d, eats_eggs: eggs }); await refreshProfile(); toast('Food preferences saved — your recipes and suggestions will reflect this', 'success'); setSheet(null); } catch (e) { console.error(e); toast('Could not save food preferences — please try again', 'error'); } }} />}
       {sheet === 'privacy' && <InfoSheet title="Your privacy" onClose={() => setSheet(null)} icon={<Lock />} sections={PRIVACY_SECTIONS} />}
       {sheet === 'help' && <InfoSheet title="Help & FAQ" onClose={() => setSheet(null)} icon={<HelpCircle />} sections={HELP_SECTIONS} />}
       {sheet === 'feedback' && <FeedbackSheet onClose={() => setSheet(null)} onSubmit={() => { toast('Thank you — your note helps Bloom grow 🌸', 'success'); setSheet(null); }} />}
@@ -200,9 +200,9 @@ function ProfileSheet({ profile, onClose, onSave }: { profile: Profile | null; o
   );
 }
 
-function DietSheet({ profile, onClose, onSave }: { profile: Profile | null; onClose: () => void; onSave: (diet: Diet, eggs: EggPref) => void }) {
+function DietSheet({ profile, onClose, onSave }: { profile: Profile | null; onClose: () => void; onSave: (diet: Diet, eggs: boolean) => void }) {
   const [diet, setDiet] = useState<Diet>(profile?.diet === 'non_vegetarian' ? 'non_vegetarian' : 'vegetarian');
-  const [eggs, setEggs] = useState<EggPref>(profile?.eats_eggs ?? 'yes');
+  const [eggs, setEggs] = useState<boolean>(profile?.eats_eggs ?? true);
   return (
     <Sheet open onClose={onClose} title="Food preferences">
       <div className="space-y-4">
@@ -223,13 +223,13 @@ function DietSheet({ profile, onClose, onSave }: { profile: Profile | null; onCl
         <div>
           <p className="text-sm font-semibold mb-2">Do you eat eggs?</p>
           <div className="grid grid-cols-2 gap-2">
-            {([['yes', '🥚 Yes'], ['no', '🚫 No']] as [EggPref, string][]).map(([id, label]) => (
-              <button key={id} onClick={() => setEggs(id)} aria-pressed={eggs === id}
+            {([[true, '🥚 Yes'], [false, '🚫 No']] as [boolean, string][]).map(([id, label]) => (
+              <button key={String(id)} onClick={() => setEggs(id)} aria-pressed={eggs === id}
                 className={cn('chip py-3', eggs === id && 'gradient-bloom text-white border-transparent')}>{label}</button>
             ))}
           </div>
           <p className="text-xs text-soft mt-2">
-            {eggs === 'no' ? 'Egg recipes will be hidden everywhere in the app.' : 'Egg-based recipes will be included in your suggestions.'}
+            {!eggs ? 'Egg recipes will be hidden everywhere in the app.' : 'Egg-based recipes will be included in your suggestions.'}
           </p>
         </div>
         <Button fullWidth onClick={() => onSave(diet, eggs)}><Check size={18} /> Save preferences</Button>

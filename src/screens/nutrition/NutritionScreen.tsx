@@ -1,16 +1,16 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, useCallback } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import { useNav } from '@/context/NavContext';
 import { useToast } from '@/components/ui/Toast';
 import { fetchDailyLog, upsertDailyLog, fetchRecentLogs, fetchLogsRange } from '@/lib/api';
-import type { DailyLog, Diet } from '@/lib/types';
+import type { DailyLog } from '@/lib/types';
 import { NUTRITION_MODULES, getRecipeDetail } from '@/lib/moduleData';
-import type { NutritionModuleDef, RecipeDetail } from '@/lib/moduleData';
+import type { RecipeDetail } from '@/lib/moduleData';
 import { Card } from '@/components/ui/Card';
-import { Button } from '@/components/ui/Button';
 import { Sheet } from '@/components/ui/Sheet';
 import { ProgressRing } from '@/components/ui/ProgressRing';
-import { ArrowLeft, Plus, Minus, Check, TrendingUp, Sparkles, AlertCircle, Heart, BookOpen, Leaf, Clock, Users, Flame, ChefHat } from 'lucide-react';
+import { ErrorState } from '@/components/ui/Feedback';
+import { ArrowLeft, Plus, Minus, Check, TrendingUp, Sparkles, AlertCircle, Heart, Leaf, Clock, Users, ChefHat } from 'lucide-react';
 import { todayISO, pct, dayLabel, isoDate, addDays, dailyPick } from '@/lib/utils';
 import { dietPrefsFor, foodAllowed, recipeAllowed } from '@/lib/diet';
 import { cn } from '@/lib/cn';
@@ -23,6 +23,7 @@ export function NutritionScreen({ moduleId }: { moduleId: string }) {
   const [recent, setRecent] = useState<DailyLog[]>([]);
   const [monthLogs, setMonthLogs] = useState<DailyLog[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
   const [activeTab, setActiveTab] = useState<'today' | 'foods' | 'learn'>('today');
   const [recipeDetail, setRecipeDetail] = useState<RecipeDetail | null>(null);
 
@@ -30,17 +31,32 @@ export function NutritionScreen({ moduleId }: { moduleId: string }) {
   const prefs = dietPrefsFor(profile);
   const diet = prefs.diet;
 
-  useEffect(() => {
+  const load = useCallback(async () => {
     if (!user || !mod) return;
-    (async () => {
-      setLoading(true);
-      const [l, r] = await Promise.all([fetchDailyLog(user.id), fetchRecentLogs(user.id, 7)]);
-      setLog(l); setRecent(r);
-      const me = new Date(); const ms = addDays(me, -29);
-      setMonthLogs(await fetchLogsRange(user.id, isoDate(ms), isoDate(me)));
+    setLoading(true);
+    setLoadError(false);
+    try {
+      const me = new Date();
+      const ms = addDays(me, -29);
+      const [l, r, ml] = await Promise.all([
+        fetchDailyLog(user.id),
+        fetchRecentLogs(user.id, 7),
+        fetchLogsRange(user.id, isoDate(ms), isoDate(me)),
+      ]);
+      setLog(l);
+      setRecent(r);
+      setMonthLogs(ml);
+    } catch (e) {
+      console.error('nutrition load error', e);
+      setLoadError(true);
+    } finally {
       setLoading(false);
-    })();
+    }
   }, [user, mod]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
 
   const fieldName = mod ? ({
     protein: 'protein_g', fibre: 'fibre_g', fat: 'fat_g', carbs: 'carbs_g', fruit_veg: 'fruit_veg_servings',
@@ -50,7 +66,7 @@ export function NutritionScreen({ moduleId }: { moduleId: string }) {
   const remaining = Math.max(0, target - value);
   const p = pct(value, target);
 
-  const foods = mod ? mod.foods.filter((f) => foodAllowed(prefs, f)) : [];
+  const foods = useMemo(() => mod ? mod.foods.filter((f) => foodAllowed(prefs, f)) : [], [mod, prefs]);
   const dailyFood = useMemo(() => mod ? dailyPick(foods, mod.id) : null, [foods, mod]);
   const allowedRecipes = mod ? mod.recipes.filter((r) => recipeAllowed(prefs, r.name)) : [];
 
@@ -58,9 +74,14 @@ export function NutritionScreen({ moduleId }: { moduleId: string }) {
 
   async function save(patch: Partial<DailyLog>, msg?: string) {
     if (!user) return;
-    const updated = await upsertDailyLog(user.id, todayISO(), patch);
-    setLog(updated);
-    if (msg) toast(msg, 'success');
+    try {
+      const updated = await upsertDailyLog(user.id, todayISO(), patch);
+      setLog(updated);
+      if (msg) toast(msg, 'success');
+    } catch (e) {
+      console.error('nutrition save error', e);
+      toast('Could not save — please try again', 'error');
+    }
   }
 
   function setVal(v: number) {
@@ -74,6 +95,17 @@ export function NutritionScreen({ moduleId }: { moduleId: string }) {
   const weekHitDays = fieldName ? recent.filter((l) => ((l[fieldName] as number) ?? 0) >= target).length : 0;
 
   if (loading) return <div className="px-5 py-6 space-y-4"><div className="skeleton h-96 rounded-3xl" /></div>;
+  if (loadError) {
+    return (
+      <div className="px-5 pt-6 pb-28 max-w-2xl mx-auto">
+        <div className="flex items-center gap-3 mb-5">
+          <button onClick={back} aria-label="Back" className="tap-target rounded-full p-2 hover:bg-[rgb(var(--bg-soft))] transition"><ArrowLeft size={22} /></button>
+          <h1 className="font-display text-2xl font-semibold tracking-tight">{mod.title}</h1>
+        </div>
+        <ErrorState onRetry={load} />
+      </div>
+    );
+  }
 
   return (
     <div className="px-5 pt-6 pb-28 max-w-2xl mx-auto">

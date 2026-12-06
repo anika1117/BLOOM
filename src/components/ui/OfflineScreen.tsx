@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
-import { CloudOff, Wifi } from 'lucide-react';
-import { Button } from './Button';
+import { CloudOff } from 'lucide-react';
 
 export function OfflineScreen() {
   const [isOnline, setIsOnline] = useState(typeof navigator !== 'undefined' ? navigator.onLine : true);

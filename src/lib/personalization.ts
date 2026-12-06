@@ -1,5 +1,6 @@
 import { TARGETS } from './constants';
 import type { DailyLog, Profile } from './types';
+import { consecutiveDayStreak, totalActivityMinutes } from './utils';
 
 // ============ TIME-based greeting (Chapter 21) ============
 export function timeGreeting(date = new Date()): { greeting: string; emoji: string } {
@@ -39,7 +40,7 @@ export function personalizedGreeting(profile: Profile | null, todayLog: DailyLog
   if (remaining <= 0) {
     return { line1: `${greeting}, ${name} ${emoji}`, line2: 'Hydration goal complete — beautifully done today.', emoji };
   }
-  if ((todayLog.activity_minutes ?? 0) === 0 && (todayLog.sleep_hours ?? 0) < 7) {
+  if (totalActivityMinutes(todayLog) === 0 && (todayLog.sleep_hours ?? 0) < 7) {
     return { line1: `${greeting}, ${name} ${emoji}`, line2: 'A gentle walk and an earlier bedtime could help today feel better.', emoji };
   }
 
@@ -101,8 +102,8 @@ export function generateNudges(profile: Profile | null, recentLogs: DailyLog[]):
   }
 
   // Activity: no movement today and goal not met for 3+ days
-  if (today && (today.activity_minutes ?? 0) === 0) {
-    const inactiveDays = last7.filter((l) => (l.activity_minutes ?? 0) === 0).length;
+  if (today && totalActivityMinutes(today) === 0) {
+    const inactiveDays = last7.filter((l) => totalActivityMinutes(l) === 0).length;
     if (inactiveDays >= 3) {
       nudges.push({
         id: 'activity_low',
@@ -200,12 +201,7 @@ export interface StreakInfo {
 }
 
 export function calcStreak(logs: DailyLog[], check: (log: DailyLog) => boolean): number {
-  let s = 0;
-  for (const l of logs) {
-    if (check(l)) s++;
-    else break;
-  }
-  return s;
+  return consecutiveDayStreak(logs, check, { allowTodayPending: true });
 }
 
 export function allStreaks(logs: DailyLog[], goalMl: number): StreakInfo[] {
@@ -214,7 +210,7 @@ export function allStreaks(logs: DailyLog[], goalMl: number): StreakInfo[] {
     { current: calcStreak(logs, (l) => (l.sleep_hours ?? 0) >= 7), label: 'Sleep', module: 'sleep' },
     { current: calcStreak(logs, (l) => (l.protein_g ?? 0) >= 75), label: 'Protein', module: 'protein' },
     { current: calcStreak(logs, (l) => !!l.mood), label: 'Mood check-in', module: 'mood' },
-    { current: calcStreak(logs, (l) => (l.activity_minutes ?? 0) > 0), label: 'Movement', module: 'activity' },
+    { current: calcStreak(logs, (l) => totalActivityMinutes(l) > 0), label: 'Movement', module: 'activity' },
   ];
 }
 

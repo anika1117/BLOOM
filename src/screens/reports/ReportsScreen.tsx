@@ -1,17 +1,17 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, useCallback } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import { useNav } from '@/context/NavContext';
-import { fetchLogsRange, fetchCycles, fetchMedications, fetchWeightHistory, fetchAchievements, fetchWellnessSessions } from '@/lib/api';
+import { fetchLogsRange, fetchCycles, fetchMedications, fetchWeightHistory, fetchAchievements } from '@/lib/api';
 import { supabase } from '@/lib/supabase';
 import type { DailyLog, PeriodCycle, Medication, MedicationCheck, WeightEntry, Achievement } from '@/lib/types';
 import { ACHIEVEMENTS, MOODS, TARGETS } from '@/lib/constants';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Segmented } from '@/components/ui/Controls';
-import { EmptyState } from '@/components/ui/Feedback';
+import { EmptyState, ErrorState } from '@/components/ui/Feedback';
 import { ProgressRing } from '@/components/ui/ProgressRing';
-import { ArrowLeft, TrendingUp, Sparkles, Droplets, Activity, Moon, Smile, Pill, Download, Flower2, Calendar, Scale, HeartPulse, Check } from 'lucide-react';
-import { isoDate, addDays, computeHealthScore, dayLabel, shortDate, dateFromISO, daysBetween, formatRelative, dailyPick, calculateBMI, bmiCategory, calorieTargetFor, deficitTargetFor, currentDeficit } from '@/lib/utils';
+import { ArrowLeft, Sparkles, Activity, Moon, Download, Flower2, Check } from 'lucide-react';
+import { isoDate, todayISO, addDays, computeHealthScore, totalActivityMinutes, avgCycleLength, consecutiveDayStreak, daysBetween, formatRelative, dailyPick, calorieTargetFor, deficitTargetFor, currentDeficit } from '@/lib/utils';
 import { DAILY_MOTIVATIONS } from '@/lib/moduleData';
 import { cn } from '@/lib/cn';
 
@@ -30,33 +30,48 @@ export function ReportsScreen() {
   const [weights, setWeights] = useState<WeightEntry[]>([]);
   const [achievements, setAchievements] = useState<Achievement[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
   const [exporting, setExporting] = useState(false);
 
-  useEffect(() => {
+  const load = useCallback(async () => {
     if (!user) return;
-    (async () => {
-      setLoading(true);
+    setLoading(true);
+    setLoadError(false);
+    try {
       const days = 365;
       const end = new Date();
       const start = addDays(end, -(days - 1));
-      const [l, c, m, w, ach] = await Promise.all([
+      const [l, c, m, w, ach, mcRes] = await Promise.all([
         fetchLogsRange(user.id, isoDate(start), isoDate(end)),
         fetchCycles(user.id),
         fetchMedications(user.id),
         fetchWeightHistory(user.id),
         fetchAchievements(user.id),
+        supabase
+          .from('medication_checks')
+          .select('*')
+          .eq('user_id', user.id)
+          .gte('check_date', isoDate(start))
+          .order('check_date', { ascending: true }),
       ]);
-      setLogs(l); setCycles(c); setMeds(m); setWeights(w); setAchievements(ach);
-      const { data: mc } = await supabase
-        .from('medication_checks')
-        .select('*')
-        .eq('user_id', user.id)
-        .gte('check_date', isoDate(start))
-        .order('check_date', { ascending: true });
-      setMedChecks((mc ?? []) as MedicationCheck[]);
+      if (mcRes.error) throw mcRes.error;
+      setLogs(l);
+      setCycles(c);
+      setMeds(m);
+      setWeights(w);
+      setAchievements(ach);
+      setMedChecks((mcRes.data ?? []) as MedicationCheck[]);
+    } catch (e) {
+      console.error('reports load error', e);
+      setLoadError(true);
+    } finally {
       setLoading(false);
-    })();
+    }
   }, [user]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
 
   const rangeLogs = useMemo(() => {
     const days = range === 'week' ? 7 : range === 'month' ? 30 : 365;
@@ -65,6 +80,17 @@ export function ReportsScreen() {
   }, [logs, range]);
 
   if (loading) return <div className="px-5 py-6 space-y-4"><div className="skeleton h-16 rounded-3xl" /><div className="skeleton h-40 rounded-3xl" /></div>;
+  if (loadError) {
+    return (
+      <div className="px-5 pt-6 pb-28 max-w-2xl mx-auto">
+        <div className="flex items-center gap-3 mb-5">
+          <button onClick={back} aria-label="Back" className="tap-target rounded-full p-2 hover:bg-[rgb(var(--bg-soft))] transition"><ArrowLeft size={22} /></button>
+          <h1 className="font-display text-2xl font-semibold tracking-tight">Your report</h1>
+        </div>
+        <ErrorState onRetry={load} />
+      </div>
+    );
+  }
 
   return (
     <div className="px-5 pt-6 pb-28 max-w-2xl mx-auto">
@@ -83,7 +109,7 @@ export function ReportsScreen() {
         ))}
       </div>
 
-      {tab === 'overview' && <OverviewTab logs={rangeLogs} cycles={cycles} medChecks={medChecks} meds={meds} achievements={achievements} range={range} onRangeChange={setRange} />}
+      {tab === 'overview' && <OverviewTab logs={rangeLogs} medChecks={medChecks} meds={meds} achievements={achievements} range={range} onRangeChange={setRange} />}
       {tab === 'trends' && <TrendsTab logs={logs} cycles={cycles} weights={weights} range={range} onRangeChange={setRange} />}
       {tab === 'achievements' && <AchievementsTab achievements={achievements} />}
       {tab === 'export' && <ExportTab logs={rangeLogs} cycles={cycles} medChecks={medChecks} meds={meds} weights={weights} achievements={achievements} range={range} onRangeChange={setRange} onExport={(text) => downloadReport(text, range)} exporting={exporting} setExporting={setExporting} />}
@@ -92,18 +118,11 @@ export function ReportsScreen() {
 }
 
 // ============ OVERVIEW TAB ============
-function OverviewTab({ logs, cycles, medChecks, meds, achievements, range, onRangeChange }: {
-  logs: DailyLog[]; cycles: PeriodCycle[]; medChecks: MedicationCheck[]; meds: Medication[]; achievements: Achievement[]; range: Range; onRangeChange: (r: Range) => void;
+function OverviewTab({ logs, medChecks, meds, achievements, range, onRangeChange }: {
+  logs: DailyLog[]; medChecks: MedicationCheck[]; meds: Medication[]; achievements: Achievement[]; range: Range; onRangeChange: (r: Range) => void;
 }) {
   const avgScore = logs.length ? Math.round(logs.reduce((a, l) => a + computeHealthScore(l), 0) / logs.length) : 0;
-  const unlocked = achievements.length;
-  const streak = useMemo(() => {
-    let s = 0;
-    for (const l of [...logs].sort((a, b) => b.log_date.localeCompare(a.log_date))) {
-      if (computeHealthScore(l) > 0) s++; else break;
-    }
-    return s;
-  }, [logs]);
+  const streak = useMemo(() => consecutiveDayStreak(logs, (l) => computeHealthScore(l) > 0, { allowTodayPending: true }), [logs]);
 
   const biggest = useMemo(() => {
     const have = new Set(achievements.map((a) => a.achievement_id));
@@ -113,7 +132,7 @@ function OverviewTab({ logs, cycles, medChecks, meds, achievements, range, onRan
 
   const hydrationHits = logs.filter((l) => (l.hydration_glasses ?? 0) >= TARGETS.hydration_glasses).length;
   const sleepHits = logs.filter((l) => (l.sleep_hours ?? 0) >= TARGETS.sleep_hours).length;
-  const moveHits = logs.filter((l) => (l.activity_minutes ?? 0) >= 30).length;
+  const moveHits = logs.filter((l) => totalActivityMinutes(l) >= 30).length;
   const medAdherence = medChecks.length ? Math.round((medChecks.filter((c) => c.taken).length / medChecks.length) * 100) : 0;
 
   const insight = useMemo(() => generateInsight(logs, range), [logs, range]);
@@ -229,7 +248,7 @@ function TrendsTab({ logs, cycles, weights, range, onRangeChange }: {
           <TrendCard title="Hydration" emoji="💧" color="#2bab7c" logs={rangeLogs} valueField="hydration_glasses" unit=" glasses" goal={TARGETS.hydration_glasses} insight={hydrationInsight(rangeLogs)} />
           <TrendCard title="Protein" emoji="🥚" color="#ff619c" logs={rangeLogs} valueField="protein_g" unit="g" goal={75} insight={proteinInsight(rangeLogs)} />
           <TrendCard title="Fibre" emoji="🥦" color="#2bab7c" logs={rangeLogs} valueField="fibre_g" unit="g" goal={TARGETS.fibre_g} insight={fibreInsight(rangeLogs)} />
-          <TrendCard title="Movement" emoji="🏃" color="#ff7335" logs={rangeLogs} valueField="activity_minutes" unit=" min" goal={30} insight={movementInsight(rangeLogs)} />
+          <TrendCard title="Movement" emoji="🏃" color="#ff7335" logs={rangeLogs} valueField="activity_minutes" valueFn={totalActivityMinutes} unit=" min" goal={30} insight={movementInsight(rangeLogs)} />
           <TrendCard title="Sleep" emoji="😴" color="#603fbd" logs={rangeLogs} valueField="sleep_hours" unit="h" goal={8} insight={sleepInsight(rangeLogs)} />
           <MoodTrendCard logs={rangeLogs} />
           {weights.length > 0 && <WeightTrendCard weights={weights} range={range} />}
@@ -241,10 +260,10 @@ function TrendsTab({ logs, cycles, weights, range, onRangeChange }: {
   );
 }
 
-function TrendCard({ title, emoji, color, logs, valueField, unit, goal, insight }: {
-  title: string; emoji: string; color: string; logs: DailyLog[]; valueField: keyof DailyLog; unit: string; goal: number; insight: string;
+function TrendCard({ title, emoji, color, logs, valueField, valueFn, unit, goal, insight }: {
+  title: string; emoji: string; color: string; logs: DailyLog[]; valueField: keyof DailyLog; valueFn?: (log: DailyLog) => number; unit: string; goal: number; insight: string;
 }) {
-  const values = logs.map((l) => (l[valueField] as number) ?? 0);
+  const values = logs.map((l) => valueFn ? valueFn(l) : ((l[valueField] as number) ?? 0));
   const validValues = values.filter((v) => v > 0);
   const avg = validValues.length ? +(validValues.reduce((a, b) => a + b, 0) / validValues.length).toFixed(1) : 0;
   const best = validValues.length ? Math.max(...validValues) : 0;
@@ -303,8 +322,8 @@ function MoodTrendCard({ logs }: { logs: DailyLog[] }) {
     : 'Keep logging sleep and mood together to see how they connect.';
 
   // Mood vs Movement
-  const withMove = logs.filter((l) => l.mood && (l.activity_minutes ?? 0) > 0);
-  const noMove = logs.filter((l) => l.mood && (l.activity_minutes ?? 0) === 0);
+  const withMove = logs.filter((l) => l.mood && totalActivityMinutes(l) > 0);
+  const noMove = logs.filter((l) => l.mood && totalActivityMinutes(l) === 0);
   const moveAvg = withMove.length ? withMove.reduce((a, l) => a + (MOOD_SCORE[l.mood!] ?? 3), 0) / withMove.length : 0;
   const noMoveAvg = noMove.length ? noMove.reduce((a, l) => a + (MOOD_SCORE[l.mood!] ?? 3), 0) / noMove.length : 0;
   const moveInsight = moveAvg > noMoveAvg + 0.5
@@ -377,9 +396,6 @@ function WeightTrendCard({ weights, range }: { weights: WeightEntry[]; range: Ra
   const filtered = sorted.slice(-cutoff);
   if (filtered.length === 0) return null;
   const vals = filtered.map((w) => w.weight_kg);
-  const min = Math.min(...vals);
-  const max = Math.max(...vals);
-  const range_val = max - min;
   const avg = +(vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(1);
   const trend = vals.length >= 2 ? +(vals[vals.length - 1] - vals[0]).toFixed(1) : 0;
   const trendLabel = trend < 0 ? `${Math.abs(trend)}kg lost` : trend > 0 ? `${trend}kg gained` : 'stable';
@@ -480,11 +496,13 @@ function CalorieTrendCard({ logs, weights }: { logs: DailyLog[]; weights: Weight
 }
 
 function CycleTrendCard({ cycles }: { cycles: PeriodCycle[] }) {
+  const sorted = [...cycles].sort((a, b) => a.start_date.localeCompare(b.start_date));
   const lengths: number[] = [];
-  for (let i = 1; i < cycles.length; i++) {
-    lengths.push(daysBetween(cycles[i].start_date, cycles[i - 1].start_date));
+  for (let i = 0; i < sorted.length - 1; i++) {
+    const len = daysBetween(sorted[i].start_date, sorted[i + 1].start_date);
+    if (len > 0) lengths.push(len);
   }
-  const avg = lengths.length ? Math.round(lengths.reduce((a, b) => a + b, 0) / lengths.length) : 0;
+  const avg = avgCycleLength(cycles) ?? 0;
   const isIrregular = lengths.length >= 2 && (Math.max(...lengths) - Math.min(...lengths) > 7);
 
   return (
@@ -585,7 +603,6 @@ function AchievementsTab({ achievements }: { achievements: Achievement[] }) {
           <h2 className="font-semibold text-sm mb-3">Locked</h2>
           <div className="grid grid-cols-2 gap-3">
             {locked.map((def) => {
-              const color = TIER_COLOR[def.tier];
               return (
                 <Card key={def.id} className="p-4 text-center opacity-60">
                   <div className="grid place-items-center h-14 w-14 rounded-2xl mx-auto mb-2 border-2 border-dashed border-soft">
@@ -655,7 +672,7 @@ function downloadReport(text: string, range: Range) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `bloom-report-${range}-${new Date().toISOString().slice(0, 10)}.txt`;
+  a.download = `bloom-report-${range}-${todayISO()}.txt`;
   a.click();
   URL.revokeObjectURL(url);
 }
@@ -677,7 +694,7 @@ function buildExportText(logs: DailyLog[], cycles: PeriodCycle[], medChecks: Med
   lines.push(`Average: ${Math.round(logs.reduce((a, l) => a + (l.fibre_g ?? 0), 0) / Math.max(1, logs.length))}g/day`);
   lines.push('');
   lines.push('=== MOVEMENT ===');
-  lines.push(`Average: ${Math.round(logs.reduce((a, l) => a + (l.activity_minutes ?? 0), 0) / Math.max(1, logs.length))} min/day`);
+  lines.push(`Average: ${Math.round(logs.reduce((a, l) => a + totalActivityMinutes(l), 0) / Math.max(1, logs.length))} min/day`);
   lines.push('');
   lines.push('=== SLEEP ===');
   lines.push(`Average: ${(logs.reduce((a, l) => a + (l.sleep_hours ?? 0), 0) / Math.max(1, logs.length)).toFixed(1)} hrs/night`);
@@ -734,7 +751,7 @@ function generateInsight(logs: DailyLog[], range: Range): string {
   if (logs.length === 0) return 'Start logging to see personalised insights.';
   const avgSleep = logs.reduce((a, l) => a + (l.sleep_hours ?? 0), 0) / logs.length;
   const avgHydration = logs.reduce((a, l) => a + (l.hydration_glasses ?? 0), 0) / logs.length;
-  const moveDays = logs.filter((l) => (l.activity_minutes ?? 0) > 0).length;
+  const moveDays = logs.filter((l) => totalActivityMinutes(l) > 0).length;
   if (avgSleep >= 7) return `Your sleep averaged ${avgSleep.toFixed(1)} hours this ${range} — beautifully restful.`;
   if (moveDays >= logs.length * 0.7) return `You moved on ${moveDays} of ${logs.length} days — your body is thriving.`;
   if (avgHydration >= TARGETS.hydration_glasses) return `You averaged ${avgHydration.toFixed(1)} glasses of water daily — well hydrated!`;
@@ -759,7 +776,7 @@ function fibreInsight(logs: DailyLog[]): string {
   return `Try adding one serving of lentils or oats to boost your fibre.`;
 }
 function movementInsight(logs: DailyLog[]): string {
-  const days = logs.filter((l) => (l.activity_minutes ?? 0) > 0).length;
+  const days = logs.filter((l) => totalActivityMinutes(l) > 0).length;
   if (days >= logs.length * 0.7) return `You moved on ${days} days — your consistency is building something real.`;
   return `A 10-minute walk after a meal would gently support your blood sugar.`;
 }
@@ -790,10 +807,10 @@ function GoalBar({ label, value, total, color, suffix }: { label: string; value:
 function MovementBreakdownCard({ logs }: { logs: DailyLog[] }) {
   const walkingDays = logs.filter((l) => (l.steps ?? 0) > 0 || (l.walking_minutes ?? 0) > 0).length;
   const strengthDays = logs.filter((l) => (l.strength_minutes ?? 0) > 0).length;
-  const activeDays = logs.filter((l) => (l.activity_minutes ?? 0) > 0 || (l.strength_minutes ?? 0) > 0 || (l.steps ?? 0) > 0).length;
+  const activeDays = logs.filter((l) => (l.activity_minutes ?? 0) > 0 || (l.strength_minutes ?? 0) > 0 || (l.walking_minutes ?? 0) > 0 || (l.steps ?? 0) > 0).length;
   const totalWalkingMins = logs.reduce((a, l) => a + (l.walking_minutes ?? 0), 0);
   const totalStrengthMins = logs.reduce((a, l) => a + (l.strength_minutes ?? 0), 0);
-  const totalOtherMins = logs.reduce((a, l) => a + (l.activity_minutes ?? 0) - (l.walking_minutes ?? 0), 0);
+  const totalOtherMins = logs.reduce((a, l) => a + (l.activity_minutes ?? 0), 0);
   const totalCalories = logs.reduce((a, l) => a + (l.calories_burned ?? 0), 0);
   const totalSteps = logs.reduce((a, l) => a + (l.steps ?? 0), 0);
 

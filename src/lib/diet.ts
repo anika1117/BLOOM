@@ -1,9 +1,9 @@
-import type { Diet, EggPref, Profile } from './types';
+import type { Diet, Profile } from './types';
 import { getRecipeDetail } from './moduleData';
 
 // Dietary preference controls what food content is shown anywhere in Bloom.
 // vegetarian/vegan -> no meat/fish; non_vegetarian -> veg + non-veg.
-// Egg preference is separate and asked for every user: 'no' removes all egg items.
+// Egg preference is separate and asked for every user: false removes all egg items.
 
 export interface DietPrefs {
   diet: Diet;
@@ -13,7 +13,7 @@ export interface DietPrefs {
 export function dietPrefsFor(profile: Profile | null | undefined): DietPrefs {
   return {
     diet: profile?.diet ?? 'vegetarian',
-    eatsEggs: profile?.eats_eggs === 'yes',
+    eatsEggs: profile?.eats_eggs === true,
   };
 }
 
@@ -29,11 +29,6 @@ export const DIET_LABELS: Record<Diet, string> = {
   vegetarian: 'Vegetarian',
   non_vegetarian: 'Non-vegetarian',
   vegan: 'Vegan',
-};
-
-export const EGG_LABELS: Record<EggPref, string> = {
-  yes: 'Yes, I eat eggs',
-  no: 'No eggs',
 };
 
 // Filter for food items ({ veg, vegan?, egg? }).
